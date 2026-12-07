@@ -14,6 +14,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
 import java.util.Arrays;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -84,10 +85,15 @@ public class AuthPolicyRepository {
                 .build();
         mapper.insert(po);
         policy.setRowVersion(1);
+        policy.setCreateBy(actor);
+        policy.setCreateTime(now.toInstant());
+        policy.setModifyBy(actor);
+        policy.setModifyTime(now.toInstant());
     }
 
     public boolean update(AuthPolicy policy, String actor) {
         int expected = policy.getRowVersion() == null ? 0 : policy.getRowVersion();
+        Date now = new Date();
         int rows = mapper.update(null, new LambdaUpdateWrapper<AuthPolicyPo>()
                 .eq(AuthPolicyPo::getPolicyCode, policy.getPolicyCode())
                 .eq(AuthPolicyPo::getRowValid, true)
@@ -101,10 +107,12 @@ public class AuthPolicyRepository {
                 .set(AuthPolicyPo::getRequiredPermissions, join(policy.getRequiredPermissions()))
                 .set(AuthPolicyPo::getEnabled, Boolean.TRUE.equals(policy.getEnabled()))
                 .set(AuthPolicyPo::getModifyBy, actor)
-                .set(AuthPolicyPo::getModifyTime, new Date())
+                .set(AuthPolicyPo::getModifyTime, now)
                 .set(AuthPolicyPo::getRowVersion, expected + 1));
         if (rows > 0) {
             policy.setRowVersion(expected + 1);
+            policy.setModifyBy(actor);
+            policy.setModifyTime(now.toInstant());
         }
         return rows > 0;
     }
@@ -132,6 +140,10 @@ public class AuthPolicyRepository {
                 .requiredPermissions(split(po.getRequiredPermissions()))
                 .enabled(po.getEnabled())
                 .rowVersion(po.getRowVersion())
+                .createBy(po.getCreateBy())
+                .createTime(toInstant(po.getCreateTime()))
+                .modifyBy(po.getModifyBy())
+                .modifyTime(toInstant(po.getModifyTime()))
                 .build();
     }
 
@@ -203,4 +215,8 @@ public class AuthPolicyRepository {
                 .map(String::trim).filter(item -> !item.isEmpty()).toList() : new java.util.ArrayList<>();
     }
 
+
+    private static Instant toInstant(Date value) {
+        return value == null ? null : value.toInstant();
+    }
 }

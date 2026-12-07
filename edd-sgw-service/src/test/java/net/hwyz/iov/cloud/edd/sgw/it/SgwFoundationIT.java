@@ -779,6 +779,23 @@ class SgwFoundationIT {
      * 重新执行 V3 基线 + V4 终审修复种子迁移（已存在行不覆盖，重复执行幂等）
      */
     @Test
+    @Order(11)
+    @DisplayName("策略列表返回创建/修改审计时间（修复修改时间列为空）")
+    void policyListReturnsAuditTimes() {
+        reseed();
+        JsonNode page = adminJson(HttpMethod.GET, ADMIN_PREFIX + "/policies/auth?page=1&size=10", null);
+        JsonNode items = page.get("items");
+        assertThat(items).isNotEmpty();
+        boolean hasModifyTime = false;
+        for (JsonNode item : items) {
+            if (item.hasNonNull("modifyTime")) {
+                hasModifyTime = true;
+            }
+        }
+        assertThat(hasModifyTime).as("策略列表必须返回 modifyTime").isTrue();
+    }
+
+    @Test
     @Order(10)
     @DisplayName("V5 迁移新增 credential_requirement 列（NOT NULL DEFAULT TOKEN）")
     void v5CredentialRequirementColumnExists() {

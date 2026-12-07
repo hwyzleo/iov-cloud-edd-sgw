@@ -15,6 +15,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
 import java.lang.reflect.Type;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -85,10 +86,15 @@ public class TrafficPolicyRepository {
                 .build();
         mapper.insert(po);
         policy.setRowVersion(1);
+        policy.setCreateBy(actor);
+        policy.setCreateTime(now.toInstant());
+        policy.setModifyBy(actor);
+        policy.setModifyTime(now.toInstant());
     }
 
     public boolean update(TrafficPolicy policy, String actor) {
         int expected = policy.getRowVersion() == null ? 0 : policy.getRowVersion();
+        Date now = new Date();
         policy.normalized();
         int rows = mapper.update(null, new LambdaUpdateWrapper<TrafficPolicyPo>()
                 .eq(TrafficPolicyPo::getPolicyCode, policy.getPolicyCode())
@@ -104,10 +110,12 @@ public class TrafficPolicyRepository {
                 .set(TrafficPolicyPo::getRetryJson, policy.getRetry() == null ? null : Json.write(policy.getRetry()))
                 .set(TrafficPolicyPo::getEnabled, Boolean.TRUE.equals(policy.getEnabled()))
                 .set(TrafficPolicyPo::getModifyBy, actor)
-                .set(TrafficPolicyPo::getModifyTime, new Date())
+                .set(TrafficPolicyPo::getModifyTime, now)
                 .set(TrafficPolicyPo::getRowVersion, expected + 1));
         if (rows > 0) {
             policy.setRowVersion(expected + 1);
+            policy.setModifyBy(actor);
+            policy.setModifyTime(now.toInstant());
         }
         return rows > 0;
     }
@@ -139,8 +147,16 @@ public class TrafficPolicyRepository {
                         ? Json.read(po.getRetryJson(), RetryRule.class) : null)
                 .enabled(po.getEnabled())
                 .rowVersion(po.getRowVersion())
+                .createBy(po.getCreateBy())
+                .createTime(toInstant(po.getCreateTime()))
+                .modifyBy(po.getModifyBy())
+                .modifyTime(toInstant(po.getModifyTime()))
                 .build();
         return policy.normalized();
     }
 
+
+    private static Instant toInstant(Date value) {
+        return value == null ? null : value.toInstant();
+    }
 }

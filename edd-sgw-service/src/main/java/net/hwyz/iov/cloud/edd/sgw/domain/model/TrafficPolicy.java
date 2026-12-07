@@ -4,6 +4,8 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import java.time.Instant;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -40,6 +42,22 @@ public class TrafficPolicy {
     private Boolean enabled;
 
     private Integer rowVersion;
+
+    /** 创建者（管理查询字段；不进入配置快照） */
+    @JsonIgnore
+    private String createBy;
+
+    /** 创建时间（管理查询字段；不进入配置快照） */
+    @JsonIgnore
+    private Instant createTime;
+
+    /** 修改者（管理查询字段；不进入配置快照） */
+    @JsonIgnore
+    private String modifyBy;
+
+    /** 修改时间（管理查询字段；不进入配置快照） */
+    @JsonIgnore
+    private Instant modifyTime;
 
     /**
      * 是否生效

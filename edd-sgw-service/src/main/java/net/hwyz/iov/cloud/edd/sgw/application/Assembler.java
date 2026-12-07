@@ -131,6 +131,10 @@ public final class Assembler {
                 .requiredPermissions(policy.getRequiredPermissions())
                 .enabled(policy.getEnabled())
                 .rowVersion(policy.getRowVersion())
+                .createBy(policy.getCreateBy())
+                .createTime(policy.getCreateTime())
+                .modifyBy(policy.getModifyBy())
+                .modifyTime(policy.getModifyTime())
                 .build();
     }
 
@@ -181,6 +185,10 @@ public final class Assembler {
                 .retry(policy.getRetry() == null ? null : Json.convert(policy.getRetry(), RetryVo.class))
                 .enabled(policy.getEnabled())
                 .rowVersion(policy.getRowVersion())
+                .createBy(policy.getCreateBy())
+                .createTime(policy.getCreateTime())
+                .modifyBy(policy.getModifyBy())
+                .modifyTime(policy.getModifyTime())
                 .build();
     }
 
@@ -220,6 +228,10 @@ public final class Assembler {
                         : policy.getRules().stream().map(item -> Json.convert(item, CanaryRuleVo.class)).toList())
                 .enabled(policy.getEnabled())
                 .rowVersion(policy.getRowVersion())
+                .createBy(policy.getCreateBy())
+                .createTime(policy.getCreateTime())
+                .modifyBy(policy.getModifyBy())
+                .modifyTime(policy.getModifyTime())
                 .build();
     }
 
