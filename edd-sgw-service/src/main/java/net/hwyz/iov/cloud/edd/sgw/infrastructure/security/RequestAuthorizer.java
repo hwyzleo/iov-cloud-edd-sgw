@@ -2,6 +2,7 @@ package net.hwyz.iov.cloud.edd.sgw.infrastructure.security;
 
 import lombok.extern.slf4j.Slf4j;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 import net.hwyz.iov.cloud.edd.sgw.common.SgwErrorCode;
 import net.hwyz.iov.cloud.edd.sgw.common.SgwException;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.AuthPolicy;
@@ -50,6 +51,7 @@ public class RequestAuthorizer {
             CustomHeaders.SESSION_ID, CustomHeaders.VIN, CustomHeaders.SCOPE,
             SecurityConstants.FROM_SOURCE, "X-Permission", "X-Role", "X-Internal-Signature",
             "X-Internal-Client", "X-Internal-Timestamp", "X-Internal-Nonce", "X-Internal-Actor",
+            SgwHeaders.APP_ID, SgwHeaders.APP_TIMESTAMP, SgwHeaders.APP_NONCE, SgwHeaders.APP_SIGNATURE,
             SgwHeaders.IDENTITY_SOURCE);
 
     /**
@@ -72,11 +74,14 @@ public class RequestAuthorizer {
 
     private final SourceIpResolver sourceIpResolver;
 
+    private final AppSignatureVerifier appSignatureVerifier;
+
     public RequestAuthorizer(CiamTokenVerifier tokenVerifier, SgwRouteMetrics metrics,
-                             SourceIpResolver sourceIpResolver) {
+                             SourceIpResolver sourceIpResolver, AppSignatureVerifier appSignatureVerifier) {
         this.tokenVerifier = tokenVerifier;
         this.metrics = metrics;
         this.sourceIpResolver = sourceIpResolver;
+        this.appSignatureVerifier = appSignatureVerifier;
     }
 
     /**
@@ -112,15 +117,55 @@ public class RequestAuthorizer {
         metrics.anonymousPolicy(authPolicy.getPolicyCode());
         metrics.identitySource(SgwHeaders.IDENTITY_SOURCE_DECLARED);
         // 匿名 ≠ 不清洗：伪造的受信身份头与内部签名头同样必须剔除（D-003-3）
-        return Mono.just(new AuthorizationResult(sanitize(exchange, null, true), null));
+        return Mono.just(new AuthorizationResult(sanitize(exchange, null, true, true), null));
     }
 
     private Mono<AuthorizationResult> authenticated(ServerWebExchange exchange, AuthPolicy authPolicy,
                                                     String routeCode) {
+        CredentialRequirement requirement = authPolicy.getCredentialRequirement();
+        if (requirement == null) {
+            // 未知凭据要求 fail-closed（EDD-SGW-DSN-CR-005 RD-005-1）
+            return reject(exchange, routeCode, authPolicy.getPolicyCode(), AccessMode.AUTHENTICATED,
+                    SgwErrorCode.FORBIDDEN, RejectReason.INVALID_APP_SIGNATURE, "认证凭据要求未知");
+        }
+        if (requirement == CredentialRequirement.SIGNATURE) {
+            return verifyAppSignature(exchange, routeCode)
+                    .map(appId -> {
+                        // AppId 仅用于验签与审计，不注入受信身份头；声明型元数据一律剔除
+                        metrics.identitySource(null);
+                        return new AuthorizationResult(sanitize(exchange, null, false, false), null);
+                    });
+        }
+        if (requirement == CredentialRequirement.TOKEN_AND_SIGNATURE) {
+            return verifyAppSignature(exchange, routeCode)
+                    .flatMap(appId -> tokenAuthorized(exchange, authPolicy, routeCode));
+        }
+        return tokenAuthorized(exchange, authPolicy, routeCode);
+    }
+
+    /**
+     * 数据面 APP 验签（EDD-SGW-DSN-CR-005）
+     * <p>
+     * 请求体由 {@code SgwRuntimeWebFilter} 在进入鉴权前缓存；缺失时按空体处理，必然无法通过带体请求的签名。
+     *
+     * @param exchange  交换
+     * @param routeCode 路由编码
+     * @return AppId
+     */
+    private Mono<String> verifyAppSignature(ServerWebExchange exchange, String routeCode) {
+        Object cached = exchange.getAttributes().get(RequestAttributes.CACHED_BODY);
+        byte[] body = cached instanceof byte[] bytes ? bytes : new byte[0];
+        return appSignatureVerifier.verify(exchange.getRequest(), body)
+                .doOnError(AppSignatureException.class,
+                        error -> metrics.authReject(error.rejectReason(), routeCode));
+    }
+
+    private Mono<AuthorizationResult> tokenAuthorized(ServerWebExchange exchange, AuthPolicy authPolicy,
+                                                      String routeCode) {
         String declaredClientType = exchange.getRequest().getHeaders().getFirst(CustomHeaders.CLIENT_TYPE);
         String declaredClientId = exchange.getRequest().getHeaders().getFirst(CustomHeaders.CLIENT_ID);
         String declaredDeviceId = exchange.getRequest().getHeaders().getFirst(CustomHeaders.DEVICE_ID);
-        ServerWebExchange sanitized = sanitize(exchange, null, false);
+        ServerWebExchange sanitized = sanitize(exchange, null, false, true);
         String token = bearerToken(sanitized.getRequest());
         if (token == null) {
             return reject(exchange, routeCode, authPolicy.getPolicyCode(), AccessMode.AUTHENTICATED,
@@ -132,7 +177,7 @@ public class RequestAuthorizer {
                     checkAuthorization(authPolicy, identity, routeCode);
                     warnDeclaredDeviceMismatch(declaredDeviceId, identity);
                     metrics.identitySource(SgwHeaders.IDENTITY_SOURCE_CIAM);
-                    return new AuthorizationResult(sanitize(sanitized, identity, true), identity);
+                    return new AuthorizationResult(sanitize(sanitized, identity, true, true), identity);
                 })
                 .onErrorMap(SgwException.class, error -> {
                     if (error.errorCode() == SgwErrorCode.UNAUTHORIZED) {
@@ -196,14 +241,18 @@ public class RequestAuthorizer {
     }
 
     private ServerWebExchange sanitize(ServerWebExchange exchange, AuthenticatedIdentity identity,
-                                       boolean writeIdentitySource) {
+                                       boolean writeIdentitySource, boolean keepDeclared) {
         ServerHttpRequest.Builder builder = exchange.getRequest().mutate();
         builder.headers(headers -> {
             TRUSTED_IDENTITY_HEADERS.forEach(headers::remove);
             // 幂等键属调用方业务语义（同一意图的传输重试），不参与清洗，原样透传
             // 不变式由静态初始化块强制（见 HEADER_INVARIANTS）
             if (identity == null) {
-                DECLARED_METADATA_HEADERS.forEach(name -> removeIfBlank(headers, name));
+                if (keepDeclared) {
+                    DECLARED_METADATA_HEADERS.forEach(name -> removeIfBlank(headers, name));
+                } else {
+                    DECLARED_METADATA_HEADERS.forEach(headers::remove);
+                }
                 if (writeIdentitySource) {
                     headers.set(SgwHeaders.IDENTITY_SOURCE, SgwHeaders.IDENTITY_SOURCE_DECLARED);
                 }

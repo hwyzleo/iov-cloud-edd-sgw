@@ -33,6 +33,8 @@ public class AuthPolicyPo {
 
     private String accessMode;
 
+    private String credentialRequirement;
+
     private String allowedClientTypes;
 
     private String requiredScopes;

@@ -28,6 +28,9 @@ public final class RequestAttributes {
     /** 管理端操作者 */
     public static final String ADM_ACTOR = "sgw.admin.actor";
 
+    /** 需签名路由已缓存的请求体字节（EDD-SGW-DSN-CR-005） */
+    public static final String CACHED_BODY = "sgw.cachedBody";
+
     private RequestAttributes() {
     }
 

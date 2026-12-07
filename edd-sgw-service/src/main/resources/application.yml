@@ -49,6 +49,17 @@ sgw:
     internal:
       clients:
         mpt: ${SGW_INTERNAL_SECRET:}
+    app:
+      base-uri: ${SGW_APP_KEY_BASE_URI:lb://sec-ciam/api/service/app-key/v1}
+      caller-service: ${SGW_APP_CALLER_SERVICE:edd-sgw}
+      clock-skew-seconds: ${SGW_APP_CLOCK_SKEW_SECONDS:60}
+      nonce-ttl-seconds: ${SGW_APP_NONCE_TTL_SECONDS:120}
+      key-refresh-interval-seconds: ${SGW_APP_KEY_REFRESH_INTERVAL_SECONDS:300}
+      key-stale-deadline-seconds: ${SGW_APP_KEY_STALE_DEADLINE_SECONDS:3600}
+      negative-cache-ttl-seconds: ${SGW_APP_NEGATIVE_CACHE_TTL_SECONDS:10}
+      mismatch-refresh-cooldown-millis: ${SGW_APP_MISMATCH_REFRESH_COOLDOWN_MILLIS:1000}
+      cache-max-entries: ${SGW_APP_CACHE_MAX_ENTRIES:10000}
+      max-body-bytes: ${SGW_APP_MAX_BODY_BYTES:1048576}
 
 logging:
   level:

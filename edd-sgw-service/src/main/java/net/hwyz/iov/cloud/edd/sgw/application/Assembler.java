@@ -1,5 +1,6 @@
 package net.hwyz.iov.cloud.edd.sgw.application;
 
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 import net.hwyz.iov.cloud.edd.sgw.api.vo.CanaryConditionsVo;
 import net.hwyz.iov.cloud.edd.sgw.api.vo.CanaryRuleVo;
 import net.hwyz.iov.cloud.edd.sgw.api.vo.CanaryTargetVo;
@@ -101,6 +102,8 @@ public final class Assembler {
                 .policyName(request.getPolicyName())
                 .description(request.getDescription())
                 .accessMode(request.getAccessMode())
+                .credentialRequirement(request.getCredentialRequirement() == null
+                        ? CredentialRequirement.TOKEN : request.getCredentialRequirement())
                 .allowedClientTypes(request.getAllowedClientTypes())
                 .requiredScopes(request.getRequiredScopes())
                 .requiredPermissions(request.getRequiredPermissions())
@@ -121,6 +124,8 @@ public final class Assembler {
                 .policyName(policy.getPolicyName())
                 .description(policy.getDescription())
                 .accessMode(policy.getAccessMode())
+                .credentialRequirement(policy.getCredentialRequirement() == null
+                        ? CredentialRequirement.TOKEN : policy.getCredentialRequirement())
                 .allowedClientTypes(policy.getAllowedClientTypes())
                 .requiredScopes(policy.getRequiredScopes())
                 .requiredPermissions(policy.getRequiredPermissions())

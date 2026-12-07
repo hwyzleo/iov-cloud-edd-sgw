@@ -11,6 +11,10 @@ public enum RejectReason {
 
     /** 受保护路由缺少访问令牌 */
     NO_TOKEN,
+    /** APP 请求签名缺失、未知 AppId、时间戳越界或签名不匹配（EDD-SGW-DSN-CR-005） */
+    INVALID_APP_SIGNATURE,
+    /** APP 请求 nonce 重放（EDD-SGW-DSN-CR-005） */
+    APP_SIGNATURE_REPLAYED,
     /** 访问令牌缺失、无效、过期或与客户端声明不匹配 */
     INVALID_TOKEN,
     /** 客户端类型不被该路由允许 */

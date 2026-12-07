@@ -38,6 +38,7 @@ import reactor.netty.http.server.HttpServer;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -54,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -87,9 +89,15 @@ class SgwFoundationIT {
 
     private static DisposableServer jwks;
 
+    private static DisposableServer appKeys;
+
     private static int upstreamPort;
 
     private static int jwksPort;
+
+    private static int appKeysPort;
+
+    private static final Map<String, String> APP_KEYS = new ConcurrentHashMap<>();
 
     private static KeyPair keyPair;
 
@@ -108,10 +116,17 @@ class SgwFoundationIT {
             createDatabase();
             startUpstream();
             startJwks();
+            startAppKeys();
             registry.add("sgw.runtime.direct-upstream-hosts",
                     () -> "127.0.0.1:" + upstreamPort + ",localhost:" + upstreamPort);
             registry.add("sgw.security.ciam.jwks-uri", () -> "http://127.0.0.1:" + jwksPort + "/jwks");
             registry.add("sgw.security.internal.clients.mpt", () -> SECRET);
+            registry.add("sgw.security.app.base-uri",
+                    () -> "http://127.0.0.1:" + appKeysPort + "/api/service/app-key/v1");
+            registry.add("sgw.security.app.key-refresh-interval-seconds", () -> "1");
+            registry.add("sgw.security.app.negative-cache-ttl-seconds", () -> "1");
+            registry.add("sgw.security.app.mismatch-refresh-cooldown-millis", () -> "0");
+            registry.add("sgw.security.app.clock-skew-seconds", () -> "300");
             registry.add("spring.datasource.url", () -> "jdbc:mysql://" + InfrastructureCondition.MYSQL_HOST
                     + ":" + InfrastructureCondition.MYSQL_PORT + "/db_sgw_it"
                     + "?useUnicode=true&characterEncoding=utf8&allowMultiQueries=true"
@@ -507,15 +522,21 @@ class SgwFoundationIT {
 
     @Test
     @Order(0)
-    @DisplayName("V3+V4 种子迁移幂等：策略 6 行 / 路由 17 行，重复执行不新增、不覆盖本地修改")
+    @DisplayName("V3+V4+V6 种子迁移幂等：策略 7 行 / 路由 25 行，重复执行不新增、不覆盖本地修改")
     void seedMigrationIsIdempotent() {
         reseed();
-        assertThat(countRows("sgw_auth_policy")).isEqualTo(6);
-        assertThat(countRows("sgw_route")).isEqualTo(17);
+        assertThat(countRows("sgw_auth_policy")).isEqualTo(7);
+        assertThat(countRows("sgw_route")).isEqualTo(25);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sgw_auth_policy "
+                + "WHERE credential_requirement = 'TOKEN'", Integer.class))
+                .as("V5 默认值必须使存量策略保持仅令牌（向后兼容）").isEqualTo(7);
 
         reseed();
-        assertThat(countRows("sgw_auth_policy")).isEqualTo(6);
-        assertThat(countRows("sgw_route")).isEqualTo(17);
+        assertThat(countRows("sgw_auth_policy")).isEqualTo(7);
+        assertThat(countRows("sgw_route")).isEqualTo(25);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sgw_auth_policy "
+                + "WHERE credential_requirement = 'TOKEN'", Integer.class))
+                .as("V5 默认值必须使存量策略保持仅令牌（向后兼容）").isEqualTo(7);
 
         jdbcTemplate.update("UPDATE sgw_auth_policy SET policy_name = ? WHERE policy_code = ?",
                 "本地改名", "sgw-mobile-user");
@@ -534,7 +555,7 @@ class SgwFoundationIT {
 
         CompiledSnapshot snapshot = snapshotManager.current();
         assertThat(snapshot).isNotNull();
-        assertThat(snapshot.getRoutes()).hasSize(17);
+        assertThat(snapshot.getRoutes()).hasSize(25);
         RouteMatcher matcher = new RouteMatcher();
         for (SgwAppPathCatalog.AppPrefix prefix : SgwAppPathCatalog.APP_IN_USE_PREFIXES) {
             String probe = probePath(prefix.prefix());
@@ -757,8 +778,301 @@ class SgwFoundationIT {
     /**
      * 重新执行 V3 基线 + V4 终审修复种子迁移（已存在行不覆盖，重复执行幂等）
      */
+    @Test
+    @Order(10)
+    @DisplayName("V5 迁移新增 credential_requirement 列（NOT NULL DEFAULT TOKEN）")
+    void v5CredentialRequirementColumnExists() {
+        Integer columns = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+                        + "AND table_name = 'sgw_auth_policy' AND column_name = 'credential_requirement' "
+                        + "AND is_nullable = 'NO' AND column_default = 'TOKEN'",
+                Integer.class);
+        assertThat(columns).isEqualTo(1);
+    }
+
+    @Test
+    @Order(30)
+    @DisplayName("仅签名路由：query/body 防篡改、nonce 重放拒绝、签名头与声明元数据不透传（TC-005-1..5）")
+    void signatureOnlyRoute() {
+        String authCode = createSignaturePolicy("app-sign-policy", "SIGNATURE");
+        String routeCode = "app-sign-echo-" + COUNTER.incrementAndGet();
+        createRoute(Map.of(
+                "routeCode", routeCode,
+                "routeName", "签名回显",
+                "priority", 100,
+                "enabled", true,
+                "match", Map.of("paths", List.of("/app-sign-echo"), "methods", List.of("GET", "POST")),
+                "target", Map.of("type", "HTTP", "uri", "http://127.0.0.1:" + upstreamPort + "/echo"),
+                "authPolicyCode", authCode));
+        publishAndWait();
+
+        String uri = "/app-sign-echo?b=2&a=1";
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String nonce = UUID.randomUUID().toString();
+        String signature = appSignature("GET", uri, "", "it-app", "it-app-secret", timestamp, nonce);
+        EntityExchangeResult<String> response = client.get().uri(uri)
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", timestamp)
+                .header("X-App-Nonce", nonce)
+                .header("X-App-Signature", signature)
+                .header("X-Client-Id", "declared-client")
+                .header("X-Client-Type", "MOBILE")
+                .header("X-Device-Id", "declared-device")
+                .header("X-Identity-Source", "CIAM")
+                .header("X-User-Id", "forged-user")
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(response.getStatus().value()).as(response.getResponseBody()).isEqualTo(200);
+        assertThat(response.getResponseBody()).isEqualTo("ok");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-App-Id")).isEqualTo("none");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-Client-Id")).isEqualTo("none");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-Client-Type")).isEqualTo("none");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("none");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("none");
+
+        assertError(client.get().uri(uri).exchange(), 401, "SGW-401002");
+
+        assertError(client.get().uri(uri)
+                .header("X-App-Id", "unknown-app")
+                .header("X-App-Timestamp", String.valueOf(System.currentTimeMillis()))
+                .header("X-App-Nonce", UUID.randomUUID().toString())
+                .header("X-App-Signature", "any-signature")
+                .exchange(), 401, "SGW-401002");
+
+        String tamperedTimestamp = String.valueOf(System.currentTimeMillis());
+        String tamperedSignature = appSignature("GET", uri, "", "it-app", "it-app-secret",
+                tamperedTimestamp, UUID.randomUUID().toString());
+        assertError(client.get().uri("/app-sign-echo?b=3&a=1")
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", tamperedTimestamp)
+                .header("X-App-Nonce", UUID.randomUUID().toString())
+                .header("X-App-Signature", tamperedSignature)
+                .exchange(), 401, "SGW-401002");
+
+        assertError(client.get().uri(uri)
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", timestamp)
+                .header("X-App-Nonce", nonce)
+                .header("X-App-Signature", signature)
+                .exchange(), 401, "SGW-401002");
+
+        String body = "{\"amount\":100}";
+        String bodyTimestamp = String.valueOf(System.currentTimeMillis());
+        String bodyNonce = UUID.randomUUID().toString();
+        String bodySignature = appSignature("POST", "/app-sign-echo", body, "it-app", "it-app-secret",
+                bodyTimestamp, bodyNonce);
+        EntityExchangeResult<String> post = client.post().uri("/app-sign-echo")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", bodyTimestamp)
+                .header("X-App-Nonce", bodyNonce)
+                .header("X-App-Signature", bodySignature)
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(post.getStatus().value()).as(post.getResponseBody()).isEqualTo(200);
+
+        assertError(client.post().uri("/app-sign-echo")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"amount\":999}")
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", String.valueOf(System.currentTimeMillis()))
+                .header("X-App-Nonce", UUID.randomUUID().toString())
+                .header("X-App-Signature", bodySignature)
+                .exchange(), 401, "SGW-401002");
+    }
+
+    @Test
+    @Order(31)
+    @DisplayName("令牌 + 签名路由：先验签再验令牌，任一失败即拒绝（TC-005-4）")
+    void tokenAndSignatureRoute() {
+        String authCode = createSignaturePolicy("app-sign-token-policy", "TOKEN_AND_SIGNATURE",
+                List.of("MOBILE"));
+        String routeCode = "app-sign-token-" + COUNTER.incrementAndGet();
+        createRoute(Map.of(
+                "routeCode", routeCode,
+                "routeName", "令牌加签回显",
+                "priority", 100,
+                "enabled", true,
+                "match", Map.of("paths", List.of("/app-sign-token"), "methods", List.of("GET")),
+                "target", Map.of("type", "HTTP", "uri", "http://127.0.0.1:" + upstreamPort + "/echo"),
+                "authPolicyCode", authCode));
+        publishAndWait();
+
+        String uri = "/app-sign-token?region=cn";
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String nonce = UUID.randomUUID().toString();
+        String signature = appSignature("GET", uri, "", "it-app", "it-app-secret", timestamp, nonce);
+        assertError(client.get().uri(uri)
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", timestamp)
+                .header("X-App-Nonce", nonce)
+                .header("X-App-Signature", signature)
+                .exchange(), 401, "SGW-401001");
+
+        assertError(client.get().uri(uri)
+                .header("Authorization", "Bearer " + token("MOBILE", null, ""))
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", String.valueOf(System.currentTimeMillis()))
+                .header("X-App-Nonce", UUID.randomUUID().toString())
+                .header("X-App-Signature", "invalid-signature")
+                .exchange(), 401, "SGW-401002");
+
+        String okTimestamp = String.valueOf(System.currentTimeMillis());
+        String okNonce = UUID.randomUUID().toString();
+        String okSignature = appSignature("GET", uri, "", "it-app", "it-app-secret", okTimestamp, okNonce);
+        EntityExchangeResult<String> response = client.get().uri(uri)
+                .header("Authorization", "Bearer " + token("MOBILE", null, ""))
+                .header("X-App-Id", "it-app")
+                .header("X-App-Timestamp", okTimestamp)
+                .header("X-App-Nonce", okNonce)
+                .header("X-App-Signature", okSignature)
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(response.getStatus().value()).as(response.getResponseBody()).isEqualTo(200);
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("user-1");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("CIAM");
+        assertThat(response.getResponseHeaders().getFirst("X-Echo-App-Id")).isEqualTo("none");
+    }
+
+    @Test
+    @Order(34)
+    @DisplayName("Secret 原地轮换：首个使用新 Secret 的请求即通过（对齐 SEC-CIAM 轮换契约）")
+    void rotatedSecretAcceptedOnFirstRequest() {
+        String authCode = createSignaturePolicy("app-sign-rotate-policy", "SIGNATURE");
+        String routeCode = "app-sign-rotate-" + COUNTER.incrementAndGet();
+        createRoute(Map.of(
+                "routeCode", routeCode,
+                "routeName", "轮换回显",
+                "priority", 100,
+                "enabled", true,
+                "match", Map.of("paths", List.of("/app-sign-rotate"), "methods", List.of("GET")),
+                "target", Map.of("type", "HTTP", "uri", "http://127.0.0.1:" + upstreamPort + "/echo"),
+                "authPolicyCode", authCode));
+        publishAndWait();
+
+        String appId = "it-app-rotate";
+        String oldSecret = "it-app-rotate-old";
+        String newSecret = "it-app-rotate-new";
+        String warmTimestamp = String.valueOf(System.currentTimeMillis());
+        String warmNonce = UUID.randomUUID().toString();
+        String warmSignature = appSignature("GET", "/app-sign-rotate", "", appId, oldSecret,
+                warmTimestamp, warmNonce);
+        int warmStatus = client.get().uri("/app-sign-rotate")
+                .header("X-App-Id", appId)
+                .header("X-App-Timestamp", warmTimestamp)
+                .header("X-App-Nonce", warmNonce)
+                .header("X-App-Signature", warmSignature)
+                .exchange().expectBody(String.class).returnResult().getStatus().value();
+        assertThat(warmStatus).isEqualTo(200);
+
+        try {
+            APP_KEYS.put(appId, newSecret);
+            String timestamp = String.valueOf(System.currentTimeMillis());
+            String nonce = UUID.randomUUID().toString();
+            String signature = appSignature("GET", "/app-sign-rotate", "", appId, newSecret, timestamp, nonce);
+            int status = client.get().uri("/app-sign-rotate")
+                    .header("X-App-Id", appId)
+                    .header("X-App-Timestamp", timestamp)
+                    .header("X-App-Nonce", nonce)
+                    .header("X-App-Signature", signature)
+                    .exchange().expectBody(String.class).returnResult().getStatus().value();
+            assertThat(status).as("轮换后首个请求必须通过（失配主动刷新）").isEqualTo(200);
+        } finally {
+            APP_KEYS.put(appId, oldSecret);
+        }
+    }
+
+    @Test
+    @Order(32)
+    @DisplayName("AppId 吊销在刷新周期内生效（TC-005-7）")
+    void revokedAppIdRejectedAfterRefresh() {
+        String authCode = createSignaturePolicy("app-sign-revoke-policy", "SIGNATURE");
+        String routeCode = "app-sign-revoke-" + COUNTER.incrementAndGet();
+        createRoute(Map.of(
+                "routeCode", routeCode,
+                "routeName", "吊销回显",
+                "priority", 100,
+                "enabled", true,
+                "match", Map.of("paths", List.of("/app-sign-revoke"), "methods", List.of("GET")),
+                "target", Map.of("type", "HTTP", "uri", "http://127.0.0.1:" + upstreamPort + "/echo"),
+                "authPolicyCode", authCode));
+        publishAndWait();
+
+        String secret = "it-app-revoke-secret";
+        String warmTimestamp = String.valueOf(System.currentTimeMillis());
+        String warmNonce = UUID.randomUUID().toString();
+        String warmSignature = appSignature("GET", "/app-sign-revoke", "", "it-app-revoke", secret,
+                warmTimestamp, warmNonce);
+        int warmStatus = client.get().uri("/app-sign-revoke")
+                .header("X-App-Id", "it-app-revoke")
+                .header("X-App-Timestamp", warmTimestamp)
+                .header("X-App-Nonce", warmNonce)
+                .header("X-App-Signature", warmSignature)
+                .exchange().expectBody(String.class).returnResult().getStatus().value();
+        assertThat(warmStatus).isEqualTo(200);
+
+        try {
+            APP_KEYS.remove("it-app-revoke");
+            boolean rejected = false;
+            for (int i = 0; i < 40; i++) {
+                String timestamp = String.valueOf(System.currentTimeMillis());
+                String nonce = UUID.randomUUID().toString();
+                String signature = appSignature("GET", "/app-sign-revoke", "", "it-app-revoke", secret,
+                        timestamp, nonce);
+                int status = client.get().uri("/app-sign-revoke")
+                        .header("X-App-Id", "it-app-revoke")
+                        .header("X-App-Timestamp", timestamp)
+                        .header("X-App-Nonce", nonce)
+                        .header("X-App-Signature", signature)
+                        .exchange().expectBody(String.class).returnResult().getStatus().value();
+                if (status == 401) {
+                    rejected = true;
+                    break;
+                }
+                sleep(200);
+            }
+            assertThat(rejected).as("吊销后缓存刷新必须拒绝该 AppId").isTrue();
+        } finally {
+            APP_KEYS.put("it-app-revoke", secret);
+        }
+    }
+
+    @Test
+    @Order(33)
+    @DisplayName("凭据要求契约：默认 TOKEN、非法组合 400、未知取值 400（TC-005-6/8）")
+    void credentialRequirementValidation() {
+        JsonNode defaultPolicy = adminJson(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "app-default-token-" + COUNTER.incrementAndGet(),
+                "policyName", "默认仅令牌",
+                "accessMode", "AUTHENTICATED",
+                "allowedClientTypes", List.of("MOBILE"),
+                "enabled", true));
+        assertThat(defaultPolicy.get("credentialRequirement").asText()).isEqualTo("TOKEN");
+
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "app-anon-sign-" + COUNTER.incrementAndGet(),
+                "policyName", "匿名加签",
+                "accessMode", "ANONYMOUS",
+                "credentialRequirement", "SIGNATURE",
+                "enabled", true)), 400, "SGW-400001");
+
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "app-sign-scope-" + COUNTER.incrementAndGet(),
+                "policyName", "仅签名带权限",
+                "accessMode", "AUTHENTICATED",
+                "credentialRequirement", "SIGNATURE",
+                "requiredScopes", List.of("mobile.pay"),
+                "enabled", true)), 400, "SGW-400001");
+
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "app-future-" + COUNTER.incrementAndGet(),
+                "policyName", "未知凭据",
+                "accessMode", "AUTHENTICATED",
+                "credentialRequirement", "FUTURE_REQUIREMENT",
+                "enabled", true)), 400, "SGW-400001");
+    }
+
     private void reseed() {
-        for (String script : List.of(migrationScript(SeedSql.ROUTE_FILE), migrationScript(SeedSql.V4_ROUTE_FILE))) {
+        for (String script : List.of(migrationScript(SeedSql.ROUTE_FILE), migrationScript(SeedSql.V4_ROUTE_FILE),
+                migrationScript(SeedSql.V6_ROUTE_FILE))) {
             for (String statement : script.split(";")) {
                 if (statement.contains("INSERT INTO")) {
                     jdbcTemplate.execute(statement);
@@ -785,6 +1099,51 @@ class SgwFoundationIT {
 
     private String probePath(String prefix) {
         return prefix.endsWith("/**") ? prefix.substring(0, prefix.length() - 3) + "/probe" : prefix;
+    }
+
+    private String createSignaturePolicy(String code, String requirement) {
+        return createSignaturePolicy(code, requirement, List.of());
+    }
+
+    private String createSignaturePolicy(String code, String requirement, List<String> clientTypes) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("policyCode", code);
+        body.put("policyName", "签名策略-" + code);
+        body.put("accessMode", "AUTHENTICATED");
+        body.put("credentialRequirement", requirement);
+        body.put("allowedClientTypes", clientTypes);
+        body.put("requiredScopes", List.of());
+        body.put("requiredPermissions", List.of());
+        body.put("enabled", true);
+        adminJson(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", body);
+        return code;
+    }
+
+    private String appSignature(String method, String uri, String body, String appId, String secret,
+                                String timestamp, String nonce) {
+        URI target = URI.create(uri);
+        String canonical = method + "\n" + target.getRawPath() + "\n" + canonicalQuery(target.getRawQuery()) + "\n"
+                + Json.sha256(body == null ? "" : body) + "\n" + timestamp + "\n" + nonce + "\n" + appId;
+        return InternalHmacVerifier.hmacSha256Hex(secret, canonical);
+    }
+
+    private String canonicalQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return "";
+        }
+        List<String[]> pairs = new java.util.ArrayList<>();
+        for (String segment : rawQuery.split("&", -1)) {
+            if (segment.isEmpty()) {
+                continue;
+            }
+            int separator = segment.indexOf('=');
+            pairs.add(separator < 0
+                    ? new String[]{segment, ""}
+                    : new String[]{segment.substring(0, separator), segment.substring(separator + 1)});
+        }
+        pairs.sort(java.util.Comparator.comparing((String[] pair) -> pair[0]).thenComparing(pair -> pair[1]));
+        return pairs.stream().map(pair -> pair[0] + "=" + pair[1])
+                .collect(java.util.stream.Collectors.joining("&"));
     }
 
     private String createAuthPolicy(String code, List<String> scopes, List<String> permissions) {
@@ -955,6 +1314,7 @@ class SgwFoundationIT {
                     String clientId = request.requestHeaders().get("X-Client-Id", "none");
                     String clientType = request.requestHeaders().get("X-Client-Type", "none");
                     String identitySource = request.requestHeaders().get("X-Identity-Source", "none");
+                    String appId = request.requestHeaders().get("X-App-Id", "none");
                     response.header("X-Echo-User", user);
                     response.header("X-Echo-Vin", vin);
                     response.header("X-Echo-Scope", scope);
@@ -962,6 +1322,7 @@ class SgwFoundationIT {
                     response.header("X-Echo-Client-Id", clientId);
                     response.header("X-Echo-Client-Type", clientType);
                     response.header("X-Echo-Identity-Source", identitySource);
+                    response.header("X-Echo-App-Id", appId);
                     if (path.startsWith("/slow")) {
                         return response.sendString(Mono.delay(Duration.ofSeconds(2)).map(ignored -> "slow")).then();
                     }
@@ -978,6 +1339,36 @@ class SgwFoundationIT {
                 })
                 .bindNow();
         upstreamPort = upstream.port();
+    }
+
+    private static void startAppKeys() {
+        APP_KEYS.put("it-app", "it-app-secret");
+        APP_KEYS.put("it-app-revoke", "it-app-revoke-secret");
+        APP_KEYS.put("it-app-rotate", "it-app-rotate-old");
+        appKeys = HttpServer.create()
+                .port(0)
+                .handle((request, response) -> {
+                    String path = request.uri().split("\\?")[0];
+                    String prefix = "/api/service/app-key/v1/";
+                    if (!path.startsWith(prefix) || !path.endsWith("/secret")) {
+                        return response.status(404).sendString(Mono.just("{}")).then();
+                    }
+                    String appId = path.substring(prefix.length(), path.length() - "/secret".length());
+                    String secret = APP_KEYS.get(appId);
+                    if (secret == null) {
+                        // SEC-CIAM 机器面业务错误：HTTP 422 + {code,message}（701337 不存在）
+                        return response.status(422)
+                                .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                                .sendString(Mono.just("{\"code\":\"701337\",\"message\":\"AppId 不存在\"}"))
+                                .then();
+                    }
+                    String body = Json.write(Map.of(
+                            "appId", appId, "secret", secret, "status", "ACTIVE", "secretVersion", 1));
+                    return response.header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                            .sendString(Mono.just(body)).then();
+                })
+                .bindNow();
+        appKeysPort = appKeys.port();
     }
 
     private static void startJwks() throws Exception {

@@ -68,15 +68,15 @@ class SgwRouteMigrationIT {
                 .baselineVersion("1")
                 .validateOnMigrate(true)
                 .load();
-        assertThat(flyway.migrate().migrationsExecuted).as("V1..V4 应全部执行").isEqualTo(4);
+        assertThat(flyway.migrate().migrationsExecuted).as("V1..V6 应全部执行").isEqualTo(6);
     }
 
     @Test
     @Order(1)
     @DisplayName("B-2：V3 基线 + V4 补登的路由与策略全部落库（且无内部服务域前缀）")
     void seedsApplied() throws SQLException {
-        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V3 5 + V4 1 策略").isEqualTo(6);
-        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V3 10 + V4 7 路由").isEqualTo(17);
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V3 5 + V4 1 + V6 1 策略").isEqualTo(7);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V3 10 + V4 7 + V6 8 路由").isEqualTo(25);
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy WHERE access_mode = 'INTERNAL'"))
                 .as("网关不存在内部服务域访问模式").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE JSON_SEARCH(match_json, 'one', '/api/service/%') "
@@ -86,7 +86,7 @@ class SgwRouteMigrationIT {
         assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE auth_policy_code IS NULL OR TRIM(auth_policy_code) = ''"))
                 .as("种子路由不得存在空策略").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy WHERE access_mode = 'ANONYMOUS'"))
-                .as("匿名策略仅限认证入口与开放平台").isEqualTo(3);
+                .as("匿名策略仅限认证入口、开放平台与 App 公开内容").isEqualTo(4);
         assertThat(count("SELECT COUNT(*) FROM sgw_route r JOIN sgw_auth_policy p ON p.policy_code = r.auth_policy_code "
                 + "WHERE p.access_mode = 'ANONYMOUS' AND r.route_code LIKE 'mobile-vehicle-%'"))
                 .as("车控路由不得命中匿名策略").isZero();
@@ -163,6 +163,30 @@ class SgwRouteMigrationIT {
                 + "GROUP BY policy_code HAVING COUNT(*) > 1) t")).as("策略编码唯一").isZero();
         assertThat(count("SELECT COUNT(*) FROM (SELECT route_code FROM sgw_route "
                 + "GROUP BY route_code HAVING COUNT(*) > 1) t")).as("路由编码唯一").isZero();
+    }
+
+    @Test
+    @Order(5)
+    @DisplayName("V6 可幂等重跑（重复执行不产生新行、不改变结果）")
+    void v6IsIdempotentOnRerun() throws SQLException {
+        long policies = count("SELECT COUNT(*) FROM sgw_auth_policy");
+        long routes = count("SELECT COUNT(*) FROM sgw_route");
+
+        rerunV6();
+
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).isEqualTo(policies);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).isEqualTo(routes);
+        assertThat(count("SELECT COUNT(*) FROM (SELECT policy_code FROM sgw_auth_policy "
+                + "GROUP BY policy_code HAVING COUNT(*) > 1) t")).as("策略编码唯一").isZero();
+        assertThat(count("SELECT COUNT(*) FROM (SELECT route_code FROM sgw_route "
+                + "GROUP BY route_code HAVING COUNT(*) > 1) t")).as("路由编码唯一").isZero();
+    }
+
+    private void rerunV6() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(url(), USERNAME, PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute(SeedSql.loadV6());
+        }
     }
 
     private void rerunV4() throws SQLException {

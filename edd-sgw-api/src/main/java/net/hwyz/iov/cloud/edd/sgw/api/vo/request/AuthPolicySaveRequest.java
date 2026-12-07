@@ -6,6 +6,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 
 import java.util.List;
 
@@ -32,6 +33,9 @@ public class AuthPolicySaveRequest {
 
     /** 访问模式 */
     private AccessMode accessMode;
+
+    /** 凭据要求（缺省 TOKEN，向后兼容） */
+    private CredentialRequirement credentialRequirement;
 
     /** 允许的客户端类型（或语义） */
     private List<String> allowedClientTypes;

@@ -64,9 +64,9 @@ class SgwSeedMigrationTest {
     }
 
     @Test
-    @DisplayName("防回归：V3/V4 不得出现内部服务域前缀与 INTERNAL 访问模式")
+    @DisplayName("防回归：V3/V4/V6 不得出现内部服务域前缀与 INTERNAL 访问模式")
     void noInternalServiceDomainSeeded() {
-        for (String sql : List.of(SeedSql.load(), SeedSql.loadV4())) {
+        for (String sql : List.of(SeedSql.load(), SeedSql.loadV4(), SeedSql.loadV6())) {
             assertThat(sql).as("迁移脚本不得登记内部服务域前缀").doesNotContain("/api/service/");
             assertThat(sql).as("迁移脚本不得声明 INTERNAL 访问模式").doesNotContain("INTERNAL");
             assertThat(sql).as("迁移脚本不得登记内部服务域策略").doesNotContain("sgw-internal-service");

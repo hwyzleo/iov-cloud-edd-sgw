@@ -5,11 +5,6 @@ import io.netty.channel.ChannelOption;
 import lombok.extern.slf4j.Slf4j;
 import net.hwyz.iov.cloud.edd.sgw.common.Json;
 import net.hwyz.iov.cloud.edd.sgw.config.SgwProperties;
-import org.springframework.cloud.client.ServiceInstance;
-import org.springframework.cloud.client.loadbalancer.DefaultRequest;
-import org.springframework.cloud.loadbalancer.support.LoadBalancerClientFactory;
-import org.springframework.cloud.client.loadbalancer.Response;
-import org.springframework.cloud.client.loadbalancer.reactive.ReactiveLoadBalancer;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -39,7 +34,7 @@ public class JwksKeyStore {
 
     private final SgwProperties properties;
 
-    private final LoadBalancerClientFactory loadBalancerClientFactory;
+    private final LoadBalancedUriResolver uriResolver;
 
     private final WebClient webClient;
 
@@ -49,9 +44,9 @@ public class JwksKeyStore {
 
     private final Object fetchLock = new Object();
 
-    public JwksKeyStore(SgwProperties properties, LoadBalancerClientFactory loadBalancerClientFactory) {
+    public JwksKeyStore(SgwProperties properties, LoadBalancedUriResolver uriResolver) {
         this.properties = properties;
-        this.loadBalancerClientFactory = loadBalancerClientFactory;
+        this.uriResolver = uriResolver;
         SgwProperties.Ciam ciam = properties.getSecurity().getCiam();
         HttpClient httpClient = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, ciam.getConnectTimeoutMillis())
@@ -121,21 +116,7 @@ public class JwksKeyStore {
         if (!jwksUri.startsWith("lb://")) {
             return Mono.just(jwksUri);
         }
-        String remainder = jwksUri.substring("lb://".length());
-        int slash = remainder.indexOf('/');
-        String serviceId = slash < 0 ? remainder : remainder.substring(0, slash);
-        String path = slash < 0 ? "/" : remainder.substring(slash);
-        ReactiveLoadBalancer<ServiceInstance> loadBalancer = loadBalancerClientFactory.getInstance(serviceId);
-        return Mono.from(loadBalancer.choose(new DefaultRequest<>(new Object())))
-                .flatMap(response -> {
-                    if (response == null || !response.hasServer()) {
-                        return Mono.error(new IllegalStateException("未找到 CIAM 服务实例"));
-                    }
-                    ServiceInstance instance = response.getServer();
-                    String scheme = instance.isSecure() ? "https" : "http";
-                    int port = instance.getPort() > 0 ? instance.getPort() : (instance.isSecure() ? 443 : 80);
-                    return Mono.just(scheme + "://" + instance.getHost() + ":" + port + path);
-                });
+        return uriResolver.resolve(jwksUri);
     }
 
     private Map<String, RSAPublicKey> parseKeys(JsonNode body) {

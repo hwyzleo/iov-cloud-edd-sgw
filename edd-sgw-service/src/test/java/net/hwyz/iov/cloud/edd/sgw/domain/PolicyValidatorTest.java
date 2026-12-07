@@ -2,6 +2,7 @@ package net.hwyz.iov.cloud.edd.sgw.domain;
 
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.CanaryStableKey;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.RateLimitDimension;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.RateLimitFailureMode;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.RouteTargetType;
@@ -58,6 +59,75 @@ class PolicyValidatorTest {
                 .requiredScopes(List.of("vehicle.read"))
                 .requiredPermissions(List.of("edd:vehicle:read"))
                 .build();
+        assertThat(validator.validateAuth(policy).valid()).isTrue();
+    }
+
+    @Test
+    @DisplayName("匿名或内部访问模式不得声明签名凭据要求")
+    void signatureRequirementOnlyForAuthenticated() {
+        AuthPolicy anonymous = AuthPolicy.builder()
+                .policyCode("public-api")
+                .policyName("匿名")
+                .accessMode(AccessMode.ANONYMOUS)
+                .credentialRequirement(CredentialRequirement.SIGNATURE)
+                .build();
+        assertThat(validator.validateAuth(anonymous).errors())
+                .extracting(ValidationError::field).contains("credentialRequirement");
+
+        AuthPolicy internal = AuthPolicy.builder()
+                .policyCode("internal-api")
+                .policyName("内部")
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(CredentialRequirement.TOKEN_AND_SIGNATURE)
+                .build();
+        assertThat(validator.validateAuth(internal).valid()).isTrue();
+    }
+
+    @Test
+    @DisplayName("仅签名策略不得声明客户端类型、scope 或权限点")
+    void signatureOnlyPolicyCannotDeclareAuthorizationRules() {
+        AuthPolicy invalid = AuthPolicy.builder()
+                .policyCode("mobile-pay-sign")
+                .policyName("仅签名")
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(CredentialRequirement.SIGNATURE)
+                .requiredScopes(List.of("mobile.pay"))
+                .build();
+        assertThat(validator.validateAuth(invalid).errors())
+                .extracting(ValidationError::field).contains("credentialRequirement");
+
+        AuthPolicy valid = AuthPolicy.builder()
+                .policyCode("mobile-pay-sign")
+                .policyName("仅签名")
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(CredentialRequirement.SIGNATURE)
+                .build();
+        assertThat(validator.validateAuth(valid).valid()).isTrue();
+    }
+
+    @Test
+    @DisplayName("凭据要求未知时校验失败（管理端收敛 SGW-400001）")
+    void unknownCredentialRequirementRejected() {
+        AuthPolicy policy = AuthPolicy.builder()
+                .policyCode("future-mode")
+                .policyName("未知凭据")
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(null)
+                .build();
+        assertThat(validator.validateAuth(policy).errors())
+                .extracting(ValidationError::field).contains("credentialRequirement");
+    }
+
+    @Test
+    @DisplayName("缺省凭据要求为 TOKEN，既有策略行为不变")
+    void defaultCredentialRequirementIsToken() {
+        AuthPolicy policy = AuthPolicy.builder()
+                .policyCode("vehicle-user")
+                .policyName("车辆用户")
+                .accessMode(AccessMode.AUTHENTICATED)
+                .allowedClientTypes(List.of("IVI"))
+                .build();
+        assertThat(policy.getCredentialRequirement()).isEqualTo(CredentialRequirement.TOKEN);
         assertThat(validator.validateAuth(policy).valid()).isTrue();
     }
 

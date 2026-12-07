@@ -29,7 +29,16 @@ public final class SgwAppPathCatalog {
     /**
      * 裁决强制登记、但当前 App 无调用点的前缀（豁免「清单项必须有调用点」的反向门禁，其他多出项即失败）
      */
-    public static final List<String> FORCED_PREFIXES = List.of("/api/mobile/v1/risk");
+    public static final List<String> FORCED_PREFIXES = List.of(
+            "/api/mobile/v1/risk",
+            // 旧版 App 仍在用的车控入口（IOV-TSP-DSN-CR-023 新版改用 /api/mobile/remote-operation/v1）；
+            // 保留下发能力，避免旧客户端升级前 404。
+            "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk", "/mp/rvc/**",
+            // 商城 App 以常量 mallBasePath + "/xxx" 拼接，扫描器只能看到基路径；
+            // 公开商品浏览子路径显式登记，由 V6 mobile-mall-content-v1 承接。
+            "/api/mobile/mall/v1/categories", "/api/mobile/mall/v1/products/**",
+            "/api/mobile/mall/v1/recommend/products", "/api/mobile/mall/v1/channels",
+            "/api/mobile/mall/v1/banners", "/api/mobile/mall/v1/topics/**");
 
     /**
      * App 在用前缀（A1–A6 为 V3 基线；A7–A13 为终审 B-2 补登）
@@ -54,7 +63,19 @@ public final class SgwAppPathCatalog {
             new AppPrefix("/mp/rvc/**", "mobile-rvc-v1", AccessMode.AUTHENTICATED, "rvc-service", true),
             // ---- 账号类（AUTHENTICATED + MOBILE）----
             new AppPrefix("/mp/account/**", "mobile-account-mp-v1", AccessMode.AUTHENTICATED, "tsp-account", false),
-            new AppPrefix("/account/mp/account/**", "mobile-account-info-v1", AccessMode.AUTHENTICATED, "tsp-account", false));
+            new AppPrefix("/account/mp/account/**", "mobile-account-info-v1", AccessMode.AUTHENTICATED, "tsp-account", false),
+            // ---- V6 业务域补登（A14–A20，EDD-SGW-DSN-CR-005 附带修复）----
+            new AppPrefix("/api/mobile/explore/v1/**", "mobile-explore-v1", AccessMode.ANONYMOUS, "mkt-cms", false),
+            new AppPrefix("/api/mobile/vehicleBody/v1/**", "mobile-vehiclebody-v1", AccessMode.ANONYMOUS, "edd-mdm",
+                    false),
+            new AppPrefix("/api/mobile/mall/v1/**", "mobile-mall-v1", AccessMode.AUTHENTICATED, "mkt-mall", false),
+            new AppPrefix("/api/mobile/remote-operation/v1/**", "mobile-remote-operation-v1",
+                    AccessMode.AUTHENTICATED, "iov-tsp", false),
+            new AppPrefix("/api/mobile/message/v1/**", "mobile-message-v1", AccessMode.AUTHENTICATED, "edd-umr",
+                    false),
+            new AppPrefix("/api/mobile/comm/v1/**", "mobile-comm-v1", AccessMode.AUTHENTICATED, "mkt-comm", false),
+            new AppPrefix("/api/mobile/points/v1/**", "mobile-points-v1", AccessMode.AUTHENTICATED, "mkt-points",
+                    false));
 
     private SgwAppPathCatalog() {
     }

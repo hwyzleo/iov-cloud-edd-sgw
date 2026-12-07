@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 import net.hwyz.iov.cloud.edd.sgw.common.PageSlice;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.AuthPolicy;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.persistence.mapper.AuthPolicyMapper;
@@ -69,6 +70,7 @@ public class AuthPolicyRepository {
                 .policyName(policy.getPolicyName())
                 .description(policy.getDescription())
                 .accessMode(policy.getAccessMode() == null ? null : policy.getAccessMode().name())
+                .credentialRequirement(credentialRequirementName(policy))
                 .allowedClientTypes(join(policy.getAllowedClientTypes()))
                 .requiredScopes(join(policy.getRequiredScopes()))
                 .requiredPermissions(join(policy.getRequiredPermissions()))
@@ -93,6 +95,7 @@ public class AuthPolicyRepository {
                 .set(AuthPolicyPo::getPolicyName, policy.getPolicyName())
                 .set(AuthPolicyPo::getDescription, policy.getDescription())
                 .set(AuthPolicyPo::getAccessMode, policy.getAccessMode() == null ? null : policy.getAccessMode().name())
+                .set(AuthPolicyPo::getCredentialRequirement, credentialRequirementName(policy))
                 .set(AuthPolicyPo::getAllowedClientTypes, join(policy.getAllowedClientTypes()))
                 .set(AuthPolicyPo::getRequiredScopes, join(policy.getRequiredScopes()))
                 .set(AuthPolicyPo::getRequiredPermissions, join(policy.getRequiredPermissions()))
@@ -123,6 +126,7 @@ public class AuthPolicyRepository {
                 .policyName(po.getPolicyName())
                 .description(po.getDescription())
                 .accessMode(parseAccessMode(po.getAccessMode(), po.getPolicyCode()))
+                .credentialRequirement(parseCredentialRequirement(po.getCredentialRequirement(), po.getPolicyCode()))
                 .allowedClientTypes(split(po.getAllowedClientTypes()))
                 .requiredScopes(split(po.getRequiredScopes()))
                 .requiredPermissions(split(po.getRequiredPermissions()))
@@ -148,6 +152,43 @@ public class AuthPolicyRepository {
             return AccessMode.valueOf(value.trim().toUpperCase(java.util.Locale.ROOT));
         } catch (IllegalArgumentException e) {
             log.warn("认证策略访问模式取值未知，按未绑定策略处理（fail-closed）: policyCode={}, accessMode={}",
+                    policyCode, value);
+            return null;
+        }
+    }
+
+    /**
+     * 存取凭据要求名称（EDD-SGW-DSN-CR-005）。
+     * <p>
+     * 列 {@code credential_requirement} 为 {@code NOT NULL DEFAULT 'TOKEN'}；此处显式兜底默认值，
+     * 避免历史调用或语义扩展写入 null 触发约束错误。
+     *
+     * @param policy 策略
+     * @return 列值
+     */
+    private String credentialRequirementName(AuthPolicy policy) {
+        return (policy.getCredentialRequirement() == null
+                ? CredentialRequirement.TOKEN : policy.getCredentialRequirement()).name();
+    }
+
+    /**
+     * 解析凭据要求（EDD-SGW-DSN-CR-005：与 {@code access_mode} 同质的防御性解析）。
+     * <p>
+     * 无法识别的取值降级为 null，由校验器（发布期）与鉴权器（运行期 fail-closed）拒绝，
+     * 绝不默认「仅令牌」或匿名。
+     *
+     * @param value      存取取值
+     * @param policyCode 策略编码（仅用于告警定位）
+     * @return 凭据要求，未知时为 null
+     */
+    private CredentialRequirement parseCredentialRequirement(String value, String policyCode) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        try {
+            return CredentialRequirement.valueOf(value.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            log.warn("认证策略凭据要求取值未知，按不可用策略处理（fail-closed）: policyCode={}, credentialRequirement={}",
                     policyCode, value);
             return null;
         }

@@ -11,6 +11,8 @@ public enum SgwErrorCode {
 
     /** 缺失、无效、过期或与客户端不匹配的 CIAM 凭据 */
     UNAUTHORIZED("SGW-401001", HttpStatus.UNAUTHORIZED, "认证凭据无效或缺失"),
+    /** APP 请求签名缺失、未知 AppId、时间戳越界、签名不匹配或 nonce 重放（EDD-SGW-DSN-CR-005） */
+    APP_SIGNATURE_INVALID("SGW-401002", HttpStatus.UNAUTHORIZED, "APP 请求签名无效或缺失"),
     /** 客户端类型、scope 或权限点校验失败 */
     FORBIDDEN("SGW-403001", HttpStatus.FORBIDDEN, "无权访问该路由"),
     /** 未匹配到已发布且启用的路由 */

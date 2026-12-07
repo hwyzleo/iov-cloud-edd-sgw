@@ -32,6 +32,20 @@ public final class SgwHeaders {
      */
     public static final String IDEMPOTENCY_KEY = "Idempotency-Key";
 
+    /**
+     * 数据面 APP 签名头（EDD-SGW-DSN-CR-005）。
+     * <p>
+     * 与 {@code X-Internal-*} 隔离：独立头名、独立密钥来源、独立 nonce 键空间；
+     * 验签后按受信头规则剔除，不向下游透传。
+     */
+    public static final String APP_ID = "X-App-Id";
+
+    public static final String APP_TIMESTAMP = "X-App-Timestamp";
+
+    public static final String APP_NONCE = "X-App-Nonce";
+
+    public static final String APP_SIGNATURE = "X-App-Signature";
+
     private SgwHeaders() {
     }
 

@@ -2,6 +2,7 @@ package net.hwyz.iov.cloud.edd.sgw.security;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 import net.hwyz.iov.cloud.edd.sgw.common.SgwErrorCode;
 import net.hwyz.iov.cloud.edd.sgw.common.SgwException;
 import net.hwyz.iov.cloud.edd.sgw.config.SgwProperties;
@@ -11,20 +12,27 @@ import net.hwyz.iov.cloud.edd.sgw.domain.model.SgwConfiguration;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.AuthenticatedIdentity;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.CompiledRoute;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.CompiledSnapshot;
+import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.RequestAttributes;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.SgwRouteMetrics;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.SourceIpResolver;
+import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.AppSignatureException;
+import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.AppSignatureVerifier;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.CiamTokenVerifier;
+import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.RejectReason;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.RequestAuthorizer;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.SgwHeaders;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -51,6 +59,13 @@ class RequestAuthorizerTest {
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
     private final SgwRouteMetrics metrics = new SgwRouteMetrics(registry);
+
+    private final StubAppSignatureVerifier signatureVerifier = new StubAppSignatureVerifier();
+
+    @BeforeEach
+    void resetSignatureVerifier() {
+        signatureVerifier.behavior(body -> Mono.just("app-1"));
+    }
 
     @Test
     @DisplayName("匿名路由透传声明型元数据并标记 DECLARED，同时删除伪造的可信身份头")
@@ -178,6 +193,10 @@ class RequestAuthorizerTest {
                 .header("X-Vin", "FORGED-VIN")
                 .header("X-Scope", "forged.scope")
                 .header("X-Identity-Source", SgwHeaders.IDENTITY_SOURCE_DECLARED)
+                .header(SgwHeaders.APP_ID, "forged-app")
+                .header(SgwHeaders.APP_TIMESTAMP, "1")
+                .header(SgwHeaders.APP_NONCE, "forged-nonce")
+                .header(SgwHeaders.APP_SIGNATURE, "forged-signature")
                 .build());
 
         RequestAuthorizer.AuthorizationResult result = authorizer(identity)
@@ -194,6 +213,10 @@ class RequestAuthorizerTest {
         assertThat(headers.getFirst("X-Vin")).isEqualTo("VIN1");
         assertThat(headers.getFirst("X-Scope")).contains("vehicle.read").doesNotContain("forged");
         assertThat(headers.getFirst(SgwHeaders.IDENTITY_SOURCE)).isEqualTo(SgwHeaders.IDENTITY_SOURCE_CIAM);
+        for (String removed : List.of(SgwHeaders.APP_ID, SgwHeaders.APP_TIMESTAMP, SgwHeaders.APP_NONCE,
+                SgwHeaders.APP_SIGNATURE)) {
+            assertThat(headers.getFirst(removed)).as("认证路由不应转发 %s", removed).isNull();
+        }
         assertThat(headers.getFirst(SgwHeaders.IDEMPOTENCY_KEY))
                 .as("幂等键不得参与可信头清洗").isEqualTo(IDEMPOTENCY_VALUE);
     }
@@ -276,9 +299,125 @@ class RequestAuthorizerTest {
                 .isEqualTo(SgwErrorCode.UNAUTHORIZED);
     }
 
+    @Test
+    @DisplayName("仅签名策略无需令牌：不注入身份头，X-App-* 与声明型元数据一并剔除")
+    void signatureOnlyPolicyDoesNotRequireToken() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/echo")
+                .header(SgwHeaders.APP_ID, "app-1")
+                .header(SgwHeaders.APP_TIMESTAMP, "1700000000000")
+                .header(SgwHeaders.APP_NONCE, "nonce-1")
+                .header(SgwHeaders.APP_SIGNATURE, "signature-1")
+                .header("X-Client-Id", "declared-client")
+                .header("X-Client-Type", "MOBILE")
+                .header("X-Device-Id", "declared-device")
+                .header("X-User-Id", "forged-user")
+                .header(SgwHeaders.IDENTITY_SOURCE, SgwHeaders.IDENTITY_SOURCE_CIAM)
+                .build());
+        exchange.getAttributes().put(RequestAttributes.CACHED_BODY, "{}".getBytes());
+
+        RequestAuthorizer.AuthorizationResult result = authorizer(identity)
+                .authorize(exchange, snapshot(signaturePolicy()), route(POLICY)).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.identity()).as("仅签名不建立用户/会话身份").isNull();
+        HttpHeaders headers = result.exchange().getRequest().getHeaders();
+        for (String removed : List.of(SgwHeaders.APP_ID, SgwHeaders.APP_TIMESTAMP, SgwHeaders.APP_NONCE,
+                SgwHeaders.APP_SIGNATURE, "X-Client-Id", "X-Client-Type", "X-Device-Id", "X-User-Id",
+                SgwHeaders.IDENTITY_SOURCE)) {
+            assertThat(headers.getFirst(removed)).as("仅签名路由不应转发 %s", removed).isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("令牌 + 签名策略：先验签再验令牌，缺少令牌返回 401")
+    void tokenAndSignaturePolicyRequiresBoth() {
+        MockServerWebExchange withoutToken = MockServerWebExchange.from(MockServerHttpRequest.get("/echo")
+                .header(SgwHeaders.APP_ID, "app-1")
+                .header(SgwHeaders.APP_TIMESTAMP, "1700000000000")
+                .header(SgwHeaders.APP_NONCE, "nonce-1")
+                .header(SgwHeaders.APP_SIGNATURE, "signature-1")
+                .build());
+
+        assertThatThrownBy(() -> authorizer(identity)
+                .authorize(withoutToken, snapshot(tokenAndSignaturePolicy()), route(POLICY)).block())
+                .isInstanceOf(SgwException.class)
+                .extracting(error -> ((SgwException) error).errorCode())
+                .isEqualTo(SgwErrorCode.UNAUTHORIZED);
+
+        MockServerWebExchange withToken = MockServerWebExchange.from(MockServerHttpRequest.get("/echo")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer token")
+                .header(SgwHeaders.APP_ID, "app-1")
+                .header(SgwHeaders.APP_TIMESTAMP, "1700000000000")
+                .header(SgwHeaders.APP_NONCE, "nonce-2")
+                .header(SgwHeaders.APP_SIGNATURE, "signature-2")
+                .build());
+        RequestAuthorizer.AuthorizationResult result = authorizer(identity)
+                .authorize(withToken, snapshot(tokenAndSignaturePolicy()), route(POLICY)).block();
+        assertThat(result).isNotNull();
+        assertThat(result.identity()).isEqualTo(identity);
+    }
+
+    @Test
+    @DisplayName("令牌 + 签名策略：签名失败即拒绝，不因令牌有效而放行")
+    void tokenAndSignaturePolicyRejectsInvalidSignature() {
+        signatureVerifier.behavior(body -> Mono.error(
+                new AppSignatureException("签名无效", RejectReason.INVALID_APP_SIGNATURE)));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer token")
+                .header(SgwHeaders.APP_ID, "app-1")
+                .build());
+
+        assertThatThrownBy(() -> authorizer(identity)
+                .authorize(exchange, snapshot(tokenAndSignaturePolicy()), route(POLICY)).block())
+                .isInstanceOf(SgwException.class)
+                .extracting(error -> ((SgwException) error).errorCode())
+                .isEqualTo(SgwErrorCode.APP_SIGNATURE_INVALID);
+        assertThat(registry.find(SgwRouteMetrics.AUTH_REJECT)
+                .tag("reject_reason", "INVALID_APP_SIGNATURE").tag("route_code", "echo")
+                .counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("nonce 重放按 APP_SIGNATURE_REPLAYED 计入指标")
+    void replayedSignatureIsCounted() {
+        signatureVerifier.behavior(body -> Mono.error(
+                new AppSignatureException("重放", RejectReason.APP_SIGNATURE_REPLAYED)));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo")
+                .header(SgwHeaders.APP_ID, "app-1")
+                .build());
+
+        assertThatThrownBy(() -> authorizer(identity)
+                .authorize(exchange, snapshot(signaturePolicy()), route(POLICY)).block())
+                .isInstanceOf(SgwException.class);
+        assertThat(registry.find(SgwRouteMetrics.AUTH_REJECT)
+                .tag("reject_reason", "APP_SIGNATURE_REPLAYED").tag("route_code", "echo")
+                .counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("凭据要求未知时 fail-closed 返回 403")
+    void unknownCredentialRequirementFailsClosed() {
+        AuthPolicy unknown = AuthPolicy.builder()
+                .policyCode(POLICY)
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(null)
+                .enabled(true)
+                .build()
+                .normalized();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer token")
+                .build());
+
+        assertThatThrownBy(() -> authorizer(identity)
+                .authorize(exchange, snapshot(unknown), route(POLICY)).block())
+                .isInstanceOf(SgwException.class)
+                .extracting(error -> ((SgwException) error).errorCode())
+                .isEqualTo(SgwErrorCode.FORBIDDEN);
+    }
+
     private RequestAuthorizer authorizer(AuthenticatedIdentity verified) {
         return new RequestAuthorizer(new StubTokenVerifier(verified), metrics,
-                new SourceIpResolver(new SgwProperties()));
+                new SourceIpResolver(new SgwProperties()), signatureVerifier);
     }
 
     private CompiledSnapshot snapshot(AuthPolicy... policies) {
@@ -316,6 +455,27 @@ class RequestAuthorizerTest {
                 .normalized();
     }
 
+    private AuthPolicy signaturePolicy() {
+        return AuthPolicy.builder()
+                .policyCode(POLICY)
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(CredentialRequirement.SIGNATURE)
+                .enabled(true)
+                .build()
+                .normalized();
+    }
+
+    private AuthPolicy tokenAndSignaturePolicy() {
+        return AuthPolicy.builder()
+                .policyCode(POLICY)
+                .accessMode(AccessMode.AUTHENTICATED)
+                .credentialRequirement(CredentialRequirement.TOKEN_AND_SIGNATURE)
+                .allowedClientTypes(List.of("MOBILE"))
+                .enabled(true)
+                .build()
+                .normalized();
+    }
+
     private AuthPolicy vehiclePolicy() {
         return AuthPolicy.builder()
                 .policyCode(POLICY)
@@ -324,6 +484,25 @@ class RequestAuthorizerTest {
                 .enabled(true)
                 .build()
                 .normalized();
+    }
+
+    private static final class StubAppSignatureVerifier extends AppSignatureVerifier {
+
+        private Function<byte[], Mono<String>> behavior = body -> Mono.just("app-1");
+
+        private StubAppSignatureVerifier() {
+            super(new SgwProperties(), null, null);
+        }
+
+        @Override
+        public Mono<String> verify(ServerHttpRequest request, byte[] body) {
+            return behavior.apply(body);
+        }
+
+        private void behavior(Function<byte[], Mono<String>> behavior) {
+            this.behavior = behavior;
+        }
+
     }
 
     private static final class StubTokenVerifier extends CiamTokenVerifier {

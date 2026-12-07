@@ -1,6 +1,7 @@
 package net.hwyz.iov.cloud.edd.sgw.domain.validation;
 
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.RateLimitDimension;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.RateLimitFailureMode;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.AuthPolicy;
@@ -78,7 +79,35 @@ public class PolicyValidator {
                 && (!policy.getRequiredScopes().isEmpty() || !policy.getRequiredPermissions().isEmpty())) {
             result.add("accessMode", "匿名访问策略不能声明 scope 或权限点要求");
         }
+        validateCredentialRequirement(policy, result);
         return result;
+    }
+
+    /**
+     * 校验凭据要求（EDD-SGW-DSN-CR-005）。
+     * <p>
+     * 签名要求只能用于 {@code AUTHENTICATED} 路由；仅签名策略不注入令牌身份，
+     * 因此不得声明客户端类型、scope 或权限点要求，避免出现“声明了但无法校验”的静默放行。
+     *
+     * @param policy 策略
+     * @param result 校验结果
+     */
+    private void validateCredentialRequirement(AuthPolicy policy, ValidationResult result) {
+        CredentialRequirement requirement = policy.getCredentialRequirement();
+        if (requirement == null) {
+            result.add("credentialRequirement", "凭据要求不能为空或取值未知");
+            return;
+        }
+        if (requirement != CredentialRequirement.TOKEN && policy.getAccessMode() != AccessMode.AUTHENTICATED) {
+            result.add("credentialRequirement", "签名要求仅适用于需要认证的访问模式");
+            return;
+        }
+        if (requirement == CredentialRequirement.SIGNATURE
+                && (!policy.getAllowedClientTypes().isEmpty()
+                || !policy.getRequiredScopes().isEmpty()
+                || !policy.getRequiredPermissions().isEmpty())) {
+            result.add("credentialRequirement", "仅签名策略不得声明客户端类型、scope 或权限点要求");
+        }
     }
 
     /**

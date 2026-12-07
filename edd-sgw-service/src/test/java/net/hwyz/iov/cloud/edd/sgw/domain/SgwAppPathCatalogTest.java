@@ -78,18 +78,33 @@ class SgwAppPathCatalogTest {
     }
 
     @Test
-    @DisplayName("TC-003-16b：门禁扫描必须覆盖终审 B-2 指出的全部漏检路径")
+    @DisplayName("TC-003-16b：门禁扫描必须覆盖终审 B-2 漏检路径与新版业务域入口")
     void gateCoversPreviouslyMissingPaths() throws IOException {
         Set<String> fromApp = appPaths();
         assertThat(fromApp).contains(
-                "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk",
-                "/mp/rvc/action/findVehicle", "/mp/rvc/cmd",
                 "/mp/account/qrcode", "/mp/account/action/modifyNickname",
                 "/account/mp/account/info",
                 "/api/mobile/account/v1/profile/avatar/upload",
                 "/api/mobile/account/v1/profile/avatar/complete",
                 "/api/mobile/saleModel/v1", "/api/mobile/vso/v1/order",
-                "/api/mobile/activation/v1/binding");
+                "/api/mobile/activation/v1/binding",
+                "/api/mobile/explore/v1/channels",
+                "/api/mobile/mall/v1",
+                "/api/mobile/remote-operation/v1",
+                "/api/mobile/message/v1",
+                "/api/mobile/comm/v1",
+                "/api/mobile/points/v1",
+                "/api/mobile/vehicleBody/v1/resolve");
+        // 旧版车控入口已从 App 移除（IOV-TSP-DSN-CR-023 改用 remote-operation），
+        // 但网关必须继续登记，避免旧客户端升级前 404；清单以 FORCED_PREFIXES 显式豁免调用点门禁。
+        assertThat(SgwAppPathCatalog.FORCED_PREFIXES).contains(
+                "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk", "/mp/rvc/**");
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .as("新版远程车辆操作必须登记为已认证")
+                .anySatisfy(prefix -> {
+                    assertThat(prefix.prefix()).isEqualTo("/api/mobile/remote-operation/v1/**");
+                    assertThat(prefix.accessMode()).isEqualTo(AccessMode.AUTHENTICATED);
+                });
     }
 
     @Test

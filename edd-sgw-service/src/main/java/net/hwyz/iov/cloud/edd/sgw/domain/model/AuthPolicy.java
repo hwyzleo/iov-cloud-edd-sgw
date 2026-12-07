@@ -5,6 +5,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
+import net.hwyz.iov.cloud.edd.sgw.api.enums.CredentialRequirement;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +29,15 @@ public class AuthPolicy {
 
     private AccessMode accessMode;
 
+    /**
+     * 凭据要求（EDD-SGW-DSN-CR-005）。
+     * <p>
+     * 字段默认 {@code TOKEN}：历史快照 JSON 不含该字段时按「仅令牌」处理，升级不改变既有路由行为；
+     * 显式未知取值由仓储防御性解析为 {@code null}，发布校验 400、运行期 fail-closed 403。
+     */
+    @Builder.Default
+    private CredentialRequirement credentialRequirement = CredentialRequirement.TOKEN;
+
     private List<String> allowedClientTypes;
 
     private List<String> requiredScopes;
@@ -45,6 +55,26 @@ public class AuthPolicy {
      */
     public boolean effective() {
         return Boolean.TRUE.equals(enabled);
+    }
+
+    /**
+     * 是否要求数据面 AppKey 签名
+     *
+     * @return 是否要求签名
+     */
+    public boolean requiresSignature() {
+        return credentialRequirement == CredentialRequirement.SIGNATURE
+                || credentialRequirement == CredentialRequirement.TOKEN_AND_SIGNATURE;
+    }
+
+    /**
+     * 是否要求 CIAM 令牌
+     *
+     * @return 是否要求令牌
+     */
+    public boolean requiresToken() {
+        return credentialRequirement == CredentialRequirement.TOKEN
+                || credentialRequirement == CredentialRequirement.TOKEN_AND_SIGNATURE;
     }
 
     /**

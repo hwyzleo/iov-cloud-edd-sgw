@@ -228,6 +228,7 @@ public class PolicyAdminService {
                         ? source.getPolicyName() + " 副本" : request.getNewName())
                 .description(source.getDescription())
                 .accessMode(source.getAccessMode())
+                .credentialRequirement(source.getCredentialRequirement())
                 .allowedClientTypes(source.getAllowedClientTypes())
                 .requiredScopes(source.getRequiredScopes())
                 .requiredPermissions(source.getRequiredPermissions())

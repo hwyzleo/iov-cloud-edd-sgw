@@ -28,6 +28,9 @@ public final class SeedSql {
     /** V4 终审修复迁移（App 在用路径全覆盖 + 存量回填） */
     public static final String V4_ROUTE_FILE = "db/migration/V4__sgw_app_route_coverage.sql";
 
+    /** V6 App 新增业务域路由与公开内容策略（EDD-SGW-DSN-CR-005 附带修复） */
+    public static final String V6_ROUTE_FILE = "db/migration/V6__sgw_app_business_route_coverage.sql";
+
     private static final Pattern ROUTE_CODE = Pattern.compile("SELECT\\s+'([A-Za-z0-9_-]+)'");
 
     private static final Pattern PATHS = Pattern.compile("\"paths\":\\[([^\\]]*)]");
@@ -69,6 +72,15 @@ public final class SeedSql {
     }
 
     /**
+     * 读取 V6 迁移脚本
+     *
+     * @return 脚本文本
+     */
+    public static String loadV6() {
+        return loadFile(V6_ROUTE_FILE);
+    }
+
+    /**
      * 读取指定迁移脚本
      *
      * @param resource classpath 资源路径
@@ -104,13 +116,23 @@ public final class SeedSql {
     }
 
     /**
-     * 全量路由（V3 基线 + V4 终审修复）
+     * V6 新增路由
+     *
+     * @return 路由清单（按脚本顺序）
+     */
+    public static List<SeedRoute> routesV6() {
+        return routes(loadV6());
+    }
+
+    /**
+     * 全量路由（V3 基线 + V4 终审修复 + V6 业务域补登）
      *
      * @return 路由清单（V3 在前）
      */
     public static List<SeedRoute> allRoutes() {
         List<SeedRoute> all = new ArrayList<>(routes());
         all.addAll(routesV4());
+        all.addAll(routesV6());
         return all;
     }
 
@@ -168,13 +190,23 @@ public final class SeedSql {
     }
 
     /**
-     * 全量认证策略（V3 + V4）
+     * V6 新增认证策略
+     *
+     * @return 策略清单
+     */
+    public static List<SeedPolicy> policiesV6() {
+        return policies(loadV6());
+    }
+
+    /**
+     * 全量认证策略（V3 + V4 + V6）
      *
      * @return 策略清单（V3 在前）
      */
     public static List<SeedPolicy> allPolicies() {
         List<SeedPolicy> all = new ArrayList<>(policies());
         all.addAll(policiesV4());
+        all.addAll(policiesV6());
         return all;
     }
 

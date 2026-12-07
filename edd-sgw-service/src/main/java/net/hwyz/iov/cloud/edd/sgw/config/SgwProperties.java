@@ -95,6 +95,8 @@ public class SgwProperties {
 
         private Internal internal = new Internal();
 
+        private App app = new App();
+
     }
 
     /**
@@ -150,6 +152,61 @@ public class SgwProperties {
         private String signatureHeader = "X-Internal-Signature";
 
         private String actorHeader = "X-Internal-Actor";
+
+    }
+
+    /**
+     * 数据面 APP 请求签名配置（EDD-SGW-DSN-CR-005）
+     */
+    @Data
+    public static class App {
+
+        /** AppKey 基础地址（SEC-CIAM 内部服务接口，支持 lb:// 前缀；实际请求 {baseUri}/{appId}/secret） */
+        private String baseUri = "lb://sec-ciam/api/service/app-key/v1";
+
+        /** 调用方服务标识头 */
+        private String callerServiceHeader = "X-Caller-Service";
+
+        /** 调用方服务标识 */
+        private String callerService = "edd-sgw";
+
+        /** 时间戳容忍窗口（秒） */
+        private long clockSkewSeconds = 60;
+
+        /** nonce 防重放保留时长（秒） */
+        private long nonceTtlSeconds = 120;
+
+        /** 密钥主动刷新间隔（秒） */
+        private long keyRefreshIntervalSeconds = 300;
+
+        /** 拉取失败时缓存密钥的可用时限（秒） */
+        private long keyStaleDeadlineSeconds = 3600;
+
+        /** 不存在/过期/吊销等确定性失败的短负缓存时长（秒） */
+        private long negativeCacheTtlSeconds = 10;
+
+        /** 验签失配后的主动刷新冷却（毫秒） */
+        private long mismatchRefreshCooldownMillis = 1000;
+
+        /** AppKey 正/负缓存最大条目数（有界 LRU） */
+        private int cacheMaxEntries = 10000;
+
+        /** 连接超时（毫秒） */
+        private int connectTimeoutMillis = 1000;
+
+        /** 响应超时（毫秒） */
+        private int responseTimeoutMillis = 3000;
+
+        /** 签名校验可缓存的请求体上限（字节，默认 1 MiB） */
+        private int maxBodyBytes = 1024 * 1024;
+
+        private String appIdHeader = "X-App-Id";
+
+        private String timestampHeader = "X-App-Timestamp";
+
+        private String nonceHeader = "X-App-Nonce";
+
+        private String signatureHeader = "X-App-Signature";
 
     }
 
