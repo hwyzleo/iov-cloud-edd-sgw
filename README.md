@@ -70,6 +70,10 @@ MPT 调用管理接口时必须携带：
 - 镜像构建：以 `edd-sgw-service` 为构建上下文，默认使用 `/var/jenkins_home/ServiceDockerfile`
   （需要网关专用运行时可通过 Job 环境变量 `SGW_DOCKERFILE` 覆盖）
 - 可执行 Jar 位于 `edd-sgw-service/target/edd-sgw-service-*.jar`
+- 容器内存：新增 `APP_MEMORY_LIMIT` 参数（`512m`/`768m`/`1024m`/`1536m`/`2048m`，默认 `1024m`），
+  以 `docker run --memory/--memory-swap`（同值即禁用 swap）设置上限；JVM 堆由 ServiceDockerfile 的
+  `-XX:MaxRAMPercentage=60` 从该上限推导。部署期间会检测 `State.OOMKilled`，一旦因超内存被杀即
+  打印新容器日志并回滚到旧容器，同时提示上调 `APP_MEMORY_LIMIT`
 - 发布顺序：`edd-sgw`（DEPLOY_API）→ `edd-sgw` 服务镜像 → `edd-mpt`
 
 若继续使用 `GwDockerfile`，必须将其产物路径从原单模块 `target/*.jar` 调整为
