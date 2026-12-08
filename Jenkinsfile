@@ -355,7 +355,7 @@ JVM 堆按 ServiceDockerfile 的 -XX:MaxRAMPercentage=60 从该值推导：
                             # 检查容器是否因超出内存上限被杀
                             if [ "$(docker inspect \
                                 --format '{{.State.OOMKilled}}' \
-                                "${PROJECT_NAME}")' = 'true' ]; then
+                                "${PROJECT_NAME}")" = 'true' ]; then
 
                                 echo '容器因超出内存上限被 OOMKilled，请上调 APP_MEMORY_LIMIT。'
                                 deployment_failed
