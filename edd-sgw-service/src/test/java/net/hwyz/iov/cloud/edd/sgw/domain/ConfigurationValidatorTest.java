@@ -115,6 +115,87 @@ class ConfigurationValidatorTest {
         assertThat(result.message()).contains("路由未绑定有效认证授权策略");
     }
 
+    @Test
+    @DisplayName("可选认证（OPTIONAL）不得用于车控/敏感前缀，内容型前缀允许（INV-1）")
+    void optionalModeScopeRestricted() {
+        RouteDefinition vehicleControl = RouteDefinition.builder()
+                .routeCode("unlock")
+                .routeName("解锁")
+                .priority(100)
+                .enabled(true)
+                .match(RouteMatch.builder().paths(List.of("/unlockVehicle")).methods(List.of("POST")).build())
+                .target(RouteTarget.builder().type(RouteTargetType.SERVICE).serviceId("rvc-service").build())
+                .authPolicyCode("mobile-optional")
+                .build();
+        AuthPolicy optional = AuthPolicy.builder()
+                .policyCode("mobile-optional")
+                .policyName("可选认证")
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("MOBILE"))
+                .enabled(true)
+                .build();
+        ValidationResult rejected = validator.validate(SgwConfiguration.builder()
+                .routes(List.of(vehicleControl))
+                .authPolicies(List.of(optional))
+                .build());
+        assertThat(rejected.errors()).extracting(ValidationError::field)
+                .contains("routes[unlock].authPolicyCode");
+        assertThat(rejected.message()).contains("车控/敏感前缀");
+
+        RouteDefinition content = RouteDefinition.builder()
+                .routeCode("comm")
+                .routeName("社区")
+                .priority(200)
+                .enabled(true)
+                .match(RouteMatch.builder().paths(List.of("/api/mobile/comm/v1/**")).methods(List.of("GET")).build())
+                .target(RouteTarget.builder().type(RouteTargetType.SERVICE).serviceId("mkt-comm").build())
+                .authPolicyCode("mobile-optional")
+                .build();
+        ValidationResult allowed = validator.validate(SgwConfiguration.builder()
+                .routes(List.of(content))
+                .authPolicies(List.of(optional))
+                .build());
+        assertThat(allowed.valid()).as(allowed.message()).isTrue();
+    }
+
+    @Test
+    @DisplayName("可选认证（OPTIONAL）路由不得使用认证主体作为灰度稳定键（INV-5）")
+    void optionalCanaryStableKeyRejected() {
+        RouteDefinition route = route("/api/mobile/comm/v1/**");
+        route.setCanaryPolicyCode("subject-canary");
+        route.setAuthPolicyCode("mobile-optional");
+        AuthPolicy optional = AuthPolicy.builder()
+                .policyCode("mobile-optional")
+                .policyName("可选认证")
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("MOBILE"))
+                .enabled(true)
+                .build();
+        CanaryPolicy canary = CanaryPolicy.builder()
+                .policyCode("subject-canary")
+                .policyName("按主体灰度")
+                .stableKey(CanaryStableKey.AUTHENTICATED_SUBJECT)
+                .enabled(true)
+                .rules(List.of(CanaryRule.builder()
+                        .priority(1)
+                        .conditions(CanaryConditions.builder().clientTypes(List.of("MOBILE")).build())
+                        .targets(List.of(CanaryTarget.builder()
+                                .type(RouteTargetType.SERVICE)
+                                .serviceId("mkt-comm")
+                                .weight(100)
+                                .build()))
+                        .build()))
+                .build();
+        ValidationResult result = validator.validate(SgwConfiguration.builder()
+                .routes(List.of(route))
+                .authPolicies(List.of(optional))
+                .canaryPolicies(List.of(canary))
+                .build());
+        assertThat(result.errors()).extracting(ValidationError::field)
+                .contains("routes[route-a].canaryPolicyCode");
+        assertThat(result.message()).contains("AUTHENTICATED_SUBJECT");
+    }
+
     private RouteDefinition route(String path) {
         RouteDefinition route = route("route-a", 100);
         route.setMatch(RouteMatch.builder().paths(List.of(path)).methods(List.of("GET")).build());

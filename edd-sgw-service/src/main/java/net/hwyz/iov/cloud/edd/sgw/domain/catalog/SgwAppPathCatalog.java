@@ -45,7 +45,7 @@ public final class SgwAppPathCatalog {
      * <p>
      * {@code vehicleControl = true} 的条目为车控类：认证策略必须为
      * {@link AccessMode#AUTHENTICATED} + {@code allowed_client_types=MOBILE} + 权限点/scope，
-     * 严禁 {@link AccessMode#ANONYMOUS}（终审 B-2 显式断言）。
+     * 严禁 {@link AccessMode#ANONYMOUS} 与 {@link AccessMode#OPTIONAL}（终审 B-2 / CR-006 INV-1 显式断言）。
      */
     public static final List<AppPrefix> APP_IN_USE_PREFIXES = List.of(
             // ---- V3 基线（A1–A6）----
@@ -77,7 +77,63 @@ public final class SgwAppPathCatalog {
             new AppPrefix("/api/mobile/points/v1/**", "mobile-points-v1", AccessMode.AUTHENTICATED, "mkt-points",
                     false));
 
+    /**
+     * 可选认证（EDD-SGW-DSN-CR-006 INV-1）禁用的车控/敏感前缀。
+     * <p>
+     * {@code AccessMode.OPTIONAL} 只适用于「同一条 GET 既要匿名可读又要登录个性化」的内容型双向语义路由；
+     * 车控指令、账号凭据、激活绑定、远程控车、风控、积分/消息等用户资产域，以及内部服务域
+     * （{@code /api/service/**}，含管理面）必须在校验阶段就被拦下（{@code SGW-400001}），
+     * 不允许因为「带了合法令牌就放行」而提升攻击面。
+     * <p>
+     * 新增敏感前缀时必须同步登记到本清单；{@link #APP_IN_USE_PREFIXES} 中
+     * {@code vehicleControl = true} 的条目由静态初始化块强制覆盖。
+     */
+    public static final List<String> OPTIONAL_FORBIDDEN_PREFIXES = List.of(
+            // ---- 车控类（与 APP_IN_USE_PREFIXES 中 vehicleControl = true 条目一致）----
+            "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk", "/mp/rvc/**",
+            // ---- 内部服务域与管理面 ----
+            "/api/service/**",
+            // ---- 认证/账号/激活/风控/用户资产等敏感域 ----
+            "/api/mobile/auth/v1/**", "/api/mobile/account/v1/**", "/mp/account/**",
+            "/account/mp/account/**", "/api/mobile/activation/v1/**", "/api/vehicle/activation/v1/**",
+            "/api/mobile/remote-operation/v1/**", "/api/mobile/v1/risk",
+            "/api/mobile/message/v1/**", "/api/mobile/points/v1/**");
+
+    static {
+        // INV-1 不变式：车控条目一旦漏登到禁用清单，立即在类加载时失败（而不是上线后才发现）
+        for (AppPrefix prefix : APP_IN_USE_PREFIXES) {
+            if (prefix.vehicleControl() && OPTIONAL_FORBIDDEN_PREFIXES.stream()
+                    .noneMatch(forbidden -> covers(forbidden, prefix.prefix()))) {
+                throw new IllegalStateException("车控前缀未登记到 OPTIONAL 禁用清单: " + prefix.prefix());
+            }
+        }
+    }
+
     private SgwAppPathCatalog() {
+    }
+
+    /**
+     * 该路由路径是否允许使用 {@link AccessMode#OPTIONAL}（INV-1）
+     *
+     * @param path 路由匹配路径（支持 {@code /**} 通配）
+     * @return 允许为 true；车控/敏感前缀为 false
+     */
+    public static boolean optionalAllowed(String path) {
+        if (path == null || path.isBlank()) {
+            return true;
+        }
+        return OPTIONAL_FORBIDDEN_PREFIXES.stream().noneMatch(forbidden -> covers(forbidden, path));
+    }
+
+    /**
+     * 禁用前缀是否覆盖目标路径（按段边界匹配，{@code /**} 覆盖零段）
+     */
+    private static boolean covers(String forbidden, String path) {
+        if (forbidden.endsWith("/**")) {
+            String base = forbidden.substring(0, forbidden.length() - 3);
+            return path.equals(base) || path.startsWith(base + "/");
+        }
+        return path.equals(forbidden) || path.startsWith(forbidden + "/");
     }
 
     /**
@@ -85,7 +141,8 @@ public final class SgwAppPathCatalog {
      *
      * @param prefix         路径前缀（可能为精确路径）
      * @param routeCode      期望命中的路由编码（与 V3/V4 种子一致）
-     * @param accessMode     期望的访问模式
+     * @param accessMode     期望的访问模式（内容型双向语义路由可为 {@link AccessMode#OPTIONAL}，
+     *                       车控/敏感前缀严禁，见 {@link #OPTIONAL_FORBIDDEN_PREFIXES}）
      * @param targetService  期望的目标服务 ID
      * @param vehicleControl 是否车控类（车控类严禁匿名）
      */

@@ -2,6 +2,7 @@ package net.hwyz.iov.cloud.edd.sgw.domain.validation;
 
 import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
 import net.hwyz.iov.cloud.edd.sgw.config.SgwProperties;
+import net.hwyz.iov.cloud.edd.sgw.domain.catalog.SgwAppPathCatalog;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.AuthPolicy;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.CanaryPolicy;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.RouteDefinition;
@@ -85,7 +86,40 @@ public class ConfigurationValidator {
 
         checkAmbiguousRoutes(configuration.getRoutes(), result);
         checkCanaryKeyAvailability(configuration.getRoutes(), authPolicies, canaryPolicies, result);
+        checkOptionalModeScope(configuration.getRoutes(), authPolicies, result);
         return result;
+    }
+
+    /**
+     * 可选认证（OPTIONAL）适用范围校验（EDD-SGW-DSN-CR-006 INV-1）。
+     * <p>
+     * 车控/敏感前缀严禁 {@link AccessMode#OPTIONAL}：OPTIONAL 允许「匿名也能过」的双向语义，
+     * 若用于车控、账号、激活、内部服务域，等价于把该前缀变成匿名可达，因此必须在校验阶段拦下。
+     * 与 {@link net.hwyz.iov.cloud.edd.sgw.domain.catalog.SgwAppPathCatalog} 的清单形成双重拦截。
+     *
+     * @param routes       路由
+     * @param authPolicies 认证授权策略索引
+     * @param result       校验结果
+     */
+    private void checkOptionalModeScope(List<RouteDefinition> routes, Map<String, AuthPolicy> authPolicies,
+                                        ValidationResult result) {
+        for (RouteDefinition route : routes) {
+            if (!route.effective() || route.getAuthPolicyCode() == null) {
+                continue;
+            }
+            AuthPolicy authPolicy = authPolicies.get(route.getAuthPolicyCode());
+            if (authPolicy == null || authPolicy.getAccessMode() != AccessMode.OPTIONAL) {
+                continue;
+            }
+            List<String> paths = route.getMatch() == null ? List.of() : route.getMatch().getPaths();
+            for (String path : paths) {
+                if (!SgwAppPathCatalog.optionalAllowed(path)) {
+                    result.add("routes[" + route.getRouteCode() + "].authPolicyCode",
+                            "可选认证（OPTIONAL）不得用于车控/敏感前缀：" + path);
+                    break;
+                }
+            }
+        }
     }
 
     private <T> void checkDuplicateCodes(String field, List<T> values,

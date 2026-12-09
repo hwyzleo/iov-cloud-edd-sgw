@@ -110,7 +110,41 @@ public class RequestAuthorizer {
         return switch (mode) {
             case ANONYMOUS -> anonymous(exchange, authPolicy);
             case AUTHENTICATED -> authenticated(exchange, authPolicy, routeCode);
+            case OPTIONAL -> optional(exchange, authPolicy, routeCode);
         };
+    }
+
+    /**
+     * 可选认证（EDD-SGW-DSN-CR-006）：同一路由双向语义。
+     * <p>
+     * 无 {@code Authorization: Bearer}（含空值）→ 与匿名完全等价：清洗可信身份头、保留声明型元数据、
+     * 标记 {@code X-Identity-Source: DECLARED}、不注入身份头；
+     * 带 Bearer → 必须验签成功，失败/过期/缺 kid/客户端类型不符一律 401 {@code SGW-401001}，
+     * <b>绝不降级为匿名</b>，避免带坏令牌绕过认证。成功时注入令牌身份并执行与
+     * {@link #authenticated} 一致的客户端类型校验（scope/权限点由校验器禁止声明）。
+     *
+     * @param exchange  交换
+     * @param authPolicy 策略
+     * @param routeCode 路由编码
+     * @return 授权结果
+     */
+    private Mono<AuthorizationResult> optional(ServerWebExchange exchange, AuthPolicy authPolicy,
+                                               String routeCode) {
+        CredentialRequirement requirement = authPolicy.getCredentialRequirement();
+        if (requirement != CredentialRequirement.TOKEN) {
+            // OPTIONAL 不建立签名凭据维度（INV-4）：运行期嗅到非法组合同样 fail-closed
+            return reject(exchange, routeCode, authPolicy.getPolicyCode(), AccessMode.OPTIONAL,
+                    SgwErrorCode.FORBIDDEN, RejectReason.INVALID_APP_SIGNATURE, "可选认证不支持签名凭据要求");
+        }
+        ServerWebExchange sanitized = sanitize(exchange, null, false, true);
+        String token = bearerToken(sanitized.getRequest());
+        if (token == null) {
+            // 匿名分支：与 ANONYMOUS 等价（INV-2），但不计入「匿名策略命中」，由 OPTIONAL 指标单独口径
+            metrics.optionalPolicy(authPolicy.getPolicyCode(), SgwHeaders.IDENTITY_SOURCE_DECLARED);
+            metrics.identitySource(SgwHeaders.IDENTITY_SOURCE_DECLARED);
+            return Mono.just(new AuthorizationResult(sanitize(exchange, null, true, true), null));
+        }
+        return verifyToken(exchange, sanitized, token, authPolicy, routeCode, AccessMode.OPTIONAL);
     }
 
     private Mono<AuthorizationResult> anonymous(ServerWebExchange exchange, AuthPolicy authPolicy) {
@@ -162,26 +196,50 @@ public class RequestAuthorizer {
 
     private Mono<AuthorizationResult> tokenAuthorized(ServerWebExchange exchange, AuthPolicy authPolicy,
                                                       String routeCode) {
-        String declaredClientType = exchange.getRequest().getHeaders().getFirst(CustomHeaders.CLIENT_TYPE);
-        String declaredClientId = exchange.getRequest().getHeaders().getFirst(CustomHeaders.CLIENT_ID);
-        String declaredDeviceId = exchange.getRequest().getHeaders().getFirst(CustomHeaders.DEVICE_ID);
         ServerWebExchange sanitized = sanitize(exchange, null, false, true);
         String token = bearerToken(sanitized.getRequest());
         if (token == null) {
             return reject(exchange, routeCode, authPolicy.getPolicyCode(), AccessMode.AUTHENTICATED,
                     SgwErrorCode.UNAUTHORIZED, RejectReason.NO_TOKEN, "受保护路由缺少访问令牌");
         }
+        return verifyToken(exchange, sanitized, token, authPolicy, routeCode, AccessMode.AUTHENTICATED);
+    }
+
+    /**
+     * 令牌验签 + 声明绑定 + 客户端类型/scope/权限点校验（AUTHENTICATED 与 OPTIONAL 共用）。
+     *
+     * @param exchange  原始交换（读取声明型元数据）
+     * @param sanitized 已清洗可信头、保留声明头的交换
+     * @param token     Bearer 令牌
+     * @param authPolicy 策略
+     * @param routeCode 路由编码
+     * @param mode      访问模式（决定失败不降级与指标口径）
+     * @return 授权结果
+     */
+    private Mono<AuthorizationResult> verifyToken(ServerWebExchange exchange, ServerWebExchange sanitized,
+                                                  String token, AuthPolicy authPolicy, String routeCode,
+                                                  AccessMode mode) {
+        String declaredClientType = exchange.getRequest().getHeaders().getFirst(CustomHeaders.CLIENT_TYPE);
+        String declaredClientId = exchange.getRequest().getHeaders().getFirst(CustomHeaders.CLIENT_ID);
+        String declaredDeviceId = exchange.getRequest().getHeaders().getFirst(CustomHeaders.DEVICE_ID);
         return tokenVerifier.verify(token)
                 .map(identity -> {
                     checkDeclaredClientBinding(declaredClientType, declaredClientId, identity, authPolicy, routeCode);
                     checkAuthorization(authPolicy, identity, routeCode);
                     warnDeclaredDeviceMismatch(declaredDeviceId, identity);
                     metrics.identitySource(SgwHeaders.IDENTITY_SOURCE_CIAM);
+                    if (mode == AccessMode.OPTIONAL) {
+                        metrics.optionalPolicy(authPolicy.getPolicyCode(), SgwHeaders.IDENTITY_SOURCE_CIAM);
+                    }
                     return new AuthorizationResult(sanitize(sanitized, identity, true, true), identity);
                 })
                 .onErrorMap(SgwException.class, error -> {
                     if (error.errorCode() == SgwErrorCode.UNAUTHORIZED) {
                         metrics.authReject(RejectReason.INVALID_TOKEN, routeCode);
+                        if (mode == AccessMode.OPTIONAL) {
+                            // 带坏令牌不得降级匿名：只记录验签失败，不回落匿名分支（RD-006-3）
+                            metrics.optionalReject(RejectReason.INVALID_TOKEN, routeCode);
+                        }
                     }
                     return error;
                 });

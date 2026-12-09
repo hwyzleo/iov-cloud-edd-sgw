@@ -75,9 +75,16 @@ public class PolicyValidator {
                 result.add("requiredPermissions[" + i + "]", "权限点不能为空且不能包含空白字符");
             }
         }
-        if (policy.getAccessMode() == AccessMode.ANONYMOUS
+        if ((policy.getAccessMode() == AccessMode.ANONYMOUS
+                || policy.getAccessMode() == AccessMode.OPTIONAL)
                 && (!policy.getRequiredScopes().isEmpty() || !policy.getRequiredPermissions().isEmpty())) {
-            result.add("accessMode", "匿名访问策略不能声明 scope 或权限点要求");
+            result.add("accessMode", policy.getAccessMode() == AccessMode.ANONYMOUS
+                    ? "匿名访问策略不能声明 scope 或权限点要求"
+                    : "可选认证策略不能声明 scope 或权限点要求（授权由下游按身份判定）");
+        }
+        if (policy.getAccessMode() == AccessMode.OPTIONAL && policy.getAllowedClientTypes().isEmpty()) {
+            // 带令牌分支必须能校验客户端类型（RD-006-3 / §13.2）
+            result.add("allowedClientTypes", "可选认证策略必须声明允许的客户端类型");
         }
         validateCredentialRequirement(policy, result);
         return result;
@@ -99,7 +106,7 @@ public class PolicyValidator {
             return;
         }
         if (requirement != CredentialRequirement.TOKEN && policy.getAccessMode() != AccessMode.AUTHENTICATED) {
-            result.add("credentialRequirement", "签名要求仅适用于需要认证的访问模式");
+            result.add("credentialRequirement", "签名要求仅适用于需要认证（AUTHENTICATED）的访问模式");
             return;
         }
         if (requirement == CredentialRequirement.SIGNATURE
@@ -340,7 +347,7 @@ public class PolicyValidator {
         if (policy == null || policy.getStableKey() == null) {
             return keys;
         }
-        if (mode == AccessMode.ANONYMOUS) {
+        if (mode == AccessMode.ANONYMOUS || mode == AccessMode.OPTIONAL) {
             switch (policy.getStableKey()) {
                 case VEHICLE_ID -> keys.add("VEHICLE_ID");
                 case AUTHENTICATED_SUBJECT -> keys.add("AUTHENTICATED_SUBJECT");

@@ -163,6 +163,32 @@ class SgwAppPathCatalogTest {
     }
 
     @Test
+    @DisplayName("TC-006-INV-1：车控/敏感前缀严禁 OPTIONAL，内容型前缀允许")
+    void optionalModeForbiddenOnVehicleControlAndSensitivePrefixes() {
+        SgwAppPathCatalog.APP_IN_USE_PREFIXES.stream()
+                .filter(SgwAppPathCatalog.AppPrefix::vehicleControl)
+                .forEach(prefix -> {
+                    assertThat(prefix.accessMode()).as("车控前缀 %s 不得为 OPTIONAL", prefix.prefix())
+                            .isNotEqualTo(AccessMode.OPTIONAL);
+                    assertThat(SgwAppPathCatalog.optionalAllowed(prefix.prefix()))
+                            .as("车控前缀 %s 必须被 OPTIONAL 禁用清单覆盖", prefix.prefix()).isFalse();
+                });
+
+        for (String sensitive : List.of("/api/service/sgw/v1/**", "/api/mobile/auth/v1/**",
+                "/api/mobile/account/v1/**", "/api/vehicle/activation/v1/**",
+                "/api/mobile/remote-operation/v1/**", "/api/mobile/points/v1/**")) {
+            assertThat(SgwAppPathCatalog.optionalAllowed(sensitive))
+                    .as("敏感前缀 %s 严禁 OPTIONAL", sensitive).isFalse();
+        }
+
+        for (String content : List.of("/api/mobile/comm/v1/**", "/api/mobile/explore/v1/**",
+                "/api/mobile/mall/v1/**", "/api/mobile/vehicleBody/v1/**", "/api/mobile/activity/v1/**")) {
+            assertThat(SgwAppPathCatalog.optionalAllowed(content))
+                    .as("内容型前缀 %s 允许 OPTIONAL", content).isTrue();
+        }
+    }
+
+    @Test
     @DisplayName("TC-003-20：车控路由严禁 ANONYMOUS（显式断言策略为 AUTHENTICATED + MOBILE + 权限点/scope）")
     void vehicleControlRoutesMustNotBeAnonymous() {
         List<SgwAppPathCatalog.AppPrefix> vehicleControl = SgwAppPathCatalog.APP_IN_USE_PREFIXES.stream()

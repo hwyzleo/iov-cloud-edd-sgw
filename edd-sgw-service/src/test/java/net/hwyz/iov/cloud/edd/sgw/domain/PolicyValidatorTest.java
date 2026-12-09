@@ -208,6 +208,99 @@ class PolicyValidatorTest {
         assertThat(validator.unavailableStableKeys(policy, AccessMode.AUTHENTICATED)).isEmpty();
     }
 
+    @Test
+    @DisplayName("可选认证（OPTIONAL）允许无 scope/权限点、声明客户端类型时必须带令牌验签")
+    void optionalPolicyValid() {
+        AuthPolicy policy = AuthPolicy.builder()
+                .policyCode("mobile-optional")
+                .policyName("可选认证")
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("MOBILE"))
+                .build();
+        assertThat(validator.validateAuth(policy).valid()).isTrue();
+    }
+
+    @Test
+    @DisplayName("可选认证（OPTIONAL）不得声明 scope 或权限点（INV-3）")
+    void optionalCannotDeclareAuthorizationRules() {
+        AuthPolicy withScope = AuthPolicy.builder()
+                .policyCode("mobile-optional")
+                .policyName("可选认证")
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("MOBILE"))
+                .requiredScopes(List.of("vehicle.read"))
+                .build();
+        assertThat(validator.validateAuth(withScope).errors())
+                .extracting(ValidationError::field).contains("accessMode");
+
+        AuthPolicy withPermission = AuthPolicy.builder()
+                .policyCode("mobile-optional")
+                .policyName("可选认证")
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("MOBILE"))
+                .requiredPermissions(List.of("edd:vehicle:read"))
+                .build();
+        assertThat(validator.validateAuth(withPermission).errors())
+                .extracting(ValidationError::field).contains("accessMode");
+    }
+
+    @Test
+    @DisplayName("可选认证（OPTIONAL）必须声明允许的客户端类型")
+    void optionalRequiresAllowedClientTypes() {
+        AuthPolicy policy = AuthPolicy.builder()
+                .policyCode("mobile-optional")
+                .policyName("可选认证")
+                .accessMode(AccessMode.OPTIONAL)
+                .build();
+        assertThat(validator.validateAuth(policy).errors())
+                .extracting(ValidationError::field).contains("allowedClientTypes");
+    }
+
+    @Test
+    @DisplayName("可选认证（OPTIONAL）仅允许 TOKEN 凭据维度（INV-4）")
+    void optionalRejectsSignatureRequirement() {
+        for (CredentialRequirement requirement : List.of(CredentialRequirement.SIGNATURE,
+                CredentialRequirement.TOKEN_AND_SIGNATURE)) {
+            AuthPolicy policy = AuthPolicy.builder()
+                    .policyCode("mobile-optional")
+                    .policyName("可选认证")
+                    .accessMode(AccessMode.OPTIONAL)
+                    .credentialRequirement(requirement)
+                    .allowedClientTypes(List.of("MOBILE"))
+                    .build();
+            assertThat(validator.validateAuth(policy).errors())
+                    .as("OPTIONAL 配 %s 必须拒绝", requirement)
+                    .extracting(ValidationError::field).contains("credentialRequirement");
+        }
+    }
+
+    @Test
+    @DisplayName("可选认证（OPTIONAL）与匿名一致：禁止身份类灰度稳定键（INV-5）")
+    void optionalStableKeyAvailability() {
+        CanaryPolicy vehicleKey = CanaryPolicy.builder()
+                .policyCode("canary")
+                .policyName("灰度")
+                .stableKey(CanaryStableKey.VEHICLE_ID)
+                .build();
+        assertThat(validator.unavailableStableKeys(vehicleKey, AccessMode.OPTIONAL))
+                .containsExactly("VEHICLE_ID");
+
+        CanaryPolicy subjectKey = CanaryPolicy.builder()
+                .policyCode("canary")
+                .policyName("灰度")
+                .stableKey(CanaryStableKey.AUTHENTICATED_SUBJECT)
+                .build();
+        assertThat(validator.unavailableStableKeys(subjectKey, AccessMode.OPTIONAL))
+                .containsExactly("AUTHENTICATED_SUBJECT");
+
+        CanaryPolicy sourceIpKey = CanaryPolicy.builder()
+                .policyCode("canary")
+                .policyName("灰度")
+                .stableKey(CanaryStableKey.SOURCE_IP)
+                .build();
+        assertThat(validator.unavailableStableKeys(sourceIpKey, AccessMode.OPTIONAL)).isEmpty();
+    }
+
     private CanaryTarget canaryTarget(String serviceId, int weight) {
         return CanaryTarget.builder()
                 .type(RouteTargetType.SERVICE)

@@ -37,6 +37,12 @@ public class SgwRouteMetrics {
     /** 匿名策略命中 */
     public static final String POLICY_ANONYMOUS = "sgw.policy.anonymous";
 
+    /** 可选认证（OPTIONAL）命中（EDD-SGW-DSN-CR-006） */
+    public static final String POLICY_OPTIONAL = "sgw.auth.optional";
+
+    /** 可选认证（OPTIONAL）令牌验签失败 */
+    public static final String POLICY_OPTIONAL_FAILED = "sgw.auth.optional.failed";
+
     /** 标签归一值 */
     public static final String OTHER = "OTHER";
 
@@ -100,6 +106,34 @@ public class SgwRouteMetrics {
     public void anonymousPolicy(String policyCode) {
         counter(POLICY_ANONYMOUS, "policy_code",
                 policyCode == null || policyCode.isBlank() ? OTHER : policyCode).increment();
+    }
+
+    /**
+     * 可选认证（OPTIONAL）命中计数（EDD-SGW-DSN-CR-006）
+     * <p>
+     * {@code identity_source} 取值 {@code DECLARED}（无 Bearer，走匿名语义）或 {@code CIAM}
+     * （Bearer 验签成功，已注入身份头），一个指标即可区分双向语义的命中量。
+     *
+     * @param policyCode     策略编码
+     * @param identitySource 身份来源标签（{@code CIAM} / {@code DECLARED}）
+     */
+    public void optionalPolicy(String policyCode, String identitySource) {
+        counter(POLICY_OPTIONAL, "policy_code",
+                policyCode == null || policyCode.isBlank() ? OTHER : policyCode,
+                "identity_source", identitySource == null || identitySource.isBlank() ? "NONE" : identitySource)
+                .increment();
+    }
+
+    /**
+     * 可选认证（OPTIONAL）令牌验签失败计数：命中即拒绝，绝不降级匿名
+     *
+     * @param reason    拒绝原因
+     * @param routeCode 路由编码
+     */
+    public void optionalReject(RejectReason reason, String routeCode) {
+        counter(POLICY_OPTIONAL_FAILED,
+                "reject_reason", reason == null ? RejectReason.INVALID_TOKEN.name() : reason.name(),
+                "route_code", normalizeRouteCode(routeCode)).increment();
     }
 
     private Counter counter(String name, String... tags) {

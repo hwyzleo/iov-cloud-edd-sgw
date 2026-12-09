@@ -415,6 +415,133 @@ class RequestAuthorizerTest {
                 .isEqualTo(SgwErrorCode.FORBIDDEN);
     }
 
+    @Test
+    @DisplayName("OPTIONAL 无令牌：按匿名语义清洗伪造身份头，保留声明元数据并标记 DECLARED（TC-006-1）")
+    void optionalWithoutTokenBehavesLikeAnonymous() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo-optional")
+                .header("X-Client-Id", "iphone-capp")
+                .header("X-Client-Type", "MOBILE")
+                .header("X-Device-Id", "device-declared")
+                .header("X-User-Id", "forged-user")
+                .header("X-Vin", "FORGED-VIN")
+                .header("X-Scope", "forged.scope")
+                .header("X-Permission", "forged.permission")
+                .header("X-Internal-Client", "mpt")
+                .header(SgwHeaders.APP_ID, "forged-app")
+                .header(SgwHeaders.IDENTITY_SOURCE, SgwHeaders.IDENTITY_SOURCE_CIAM)
+                .build());
+
+        RequestAuthorizer.AuthorizationResult result = authorizer(identity)
+                .authorize(exchange, snapshot(optionalPolicy()), route(POLICY)).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.identity()).as("无令牌不得建立身份").isNull();
+        HttpHeaders headers = result.exchange().getRequest().getHeaders();
+        assertThat(headers.getFirst("X-Client-Id")).isEqualTo("iphone-capp");
+        assertThat(headers.getFirst("X-Client-Type")).isEqualTo("MOBILE");
+        assertThat(headers.getFirst("X-Device-Id")).isEqualTo("device-declared");
+        assertThat(headers.getFirst(SgwHeaders.IDENTITY_SOURCE)).isEqualTo(SgwHeaders.IDENTITY_SOURCE_DECLARED);
+        for (String removed : List.of("X-User-Id", "X-Vin", "X-Scope", "X-Permission", "X-Internal-Client",
+                SgwHeaders.APP_ID)) {
+            assertThat(headers.getFirst(removed)).as("OPTIONAL 匿名分支不应转发 %s", removed).isNull();
+        }
+        assertThat(registry.find(SgwRouteMetrics.POLICY_OPTIONAL)
+                .tag("policy_code", POLICY).tag("identity_source", SgwHeaders.IDENTITY_SOURCE_DECLARED)
+                .counter().count()).isEqualTo(1.0);
+        assertThat(registry.find(SgwRouteMetrics.POLICY_ANONYMOUS).counters()).as("不计入匿名策略命中")
+                .isEmpty();
+    }
+
+    @Test
+    @DisplayName("OPTIONAL 带无效令牌：401 SGW-401001，绝不降级匿名（RD-006-3）")
+    void optionalWithInvalidTokenIsRejectedWithoutDowngrade() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo-optional")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer bad-token")
+                .header("X-User-Id", "forged-user")
+                .build());
+
+        assertThatThrownBy(() -> authorizer((AuthenticatedIdentity) null)
+                .authorize(exchange, snapshot(optionalPolicy()), route(POLICY)).block())
+                .isInstanceOf(SgwException.class)
+                .extracting(error -> ((SgwException) error).errorCode())
+                .isEqualTo(SgwErrorCode.UNAUTHORIZED);
+        assertThat(registry.find(SgwRouteMetrics.POLICY_OPTIONAL_FAILED)
+                .tag("reject_reason", RejectReason.INVALID_TOKEN.name()).tag("route_code", "echo")
+                .counter().count()).isEqualTo(1.0);
+        assertThat(registry.find(SgwRouteMetrics.POLICY_OPTIONAL).counters()).as("验签失败不得计为命中")
+                .isEmpty();
+    }
+
+    @Test
+    @DisplayName("OPTIONAL 带有效令牌：注入令牌身份并标记 CIAM（TC-006-3）")
+    void optionalWithValidTokenInjectsIdentity() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo-optional")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer token")
+                .header("X-User-Id", "forged-user")
+                .header("X-Vin", "FORGED-VIN")
+                .build());
+
+        RequestAuthorizer.AuthorizationResult result = authorizer(identity)
+                .authorize(exchange, snapshot(optionalPolicy()), route(POLICY)).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.identity()).isEqualTo(identity);
+        HttpHeaders headers = result.exchange().getRequest().getHeaders();
+        assertThat(headers.getFirst("X-User-Id")).isEqualTo("user-1");
+        assertThat(headers.getFirst("X-Session-Id")).isEqualTo("session-1");
+        assertThat(headers.getFirst("X-Vin")).isEqualTo("VIN1");
+        assertThat(headers.getFirst(SgwHeaders.IDENTITY_SOURCE)).isEqualTo(SgwHeaders.IDENTITY_SOURCE_CIAM);
+        assertThat(registry.find(SgwRouteMetrics.POLICY_OPTIONAL)
+                .tag("policy_code", POLICY).tag("identity_source", SgwHeaders.IDENTITY_SOURCE_CIAM)
+                .counter().count()).isEqualTo(1.0);
+        assertThat(registry.find(SgwRouteMetrics.IDENTITY_SOURCE)
+                .tag("source", SgwHeaders.IDENTITY_SOURCE_CIAM).counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("OPTIONAL 带有效令牌但客户端类型不被允许：403 SGW-403001")
+    void optionalRejectsDisallowedClientType() {
+        AuthPolicy policy = AuthPolicy.builder()
+                .policyCode(POLICY)
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("IVI"))
+                .enabled(true)
+                .build()
+                .normalized();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo-optional")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer token")
+                .build());
+
+        assertThatThrownBy(() -> authorizer(identity)
+                .authorize(exchange, snapshot(policy), route(POLICY)).block())
+                .isInstanceOf(SgwException.class)
+                .extracting(error -> ((SgwException) error).errorCode())
+                .isEqualTo(SgwErrorCode.FORBIDDEN);
+        assertThat(registry.find(SgwRouteMetrics.AUTH_REJECT)
+                .tag("reject_reason", "CLIENT_TYPE").tag("route_code", "echo").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("OPTIONAL 配签名凭据要求：运行期 fail-closed 返回 403（INV-4）")
+    void optionalWithSignatureRequirementFailsClosed() {
+        AuthPolicy policy = AuthPolicy.builder()
+                .policyCode(POLICY)
+                .accessMode(AccessMode.OPTIONAL)
+                .credentialRequirement(CredentialRequirement.TOKEN_AND_SIGNATURE)
+                .allowedClientTypes(List.of("MOBILE"))
+                .enabled(true)
+                .build()
+                .normalized();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/echo-optional")
+                .build());
+
+        assertThatThrownBy(() -> authorizer(identity)
+                .authorize(exchange, snapshot(policy), route(POLICY)).block())
+                .isInstanceOf(SgwException.class)
+                .extracting(error -> ((SgwException) error).errorCode())
+                .isEqualTo(SgwErrorCode.FORBIDDEN);
+    }
+
     private RequestAuthorizer authorizer(AuthenticatedIdentity verified) {
         return new RequestAuthorizer(new StubTokenVerifier(verified), metrics,
                 new SourceIpResolver(new SgwProperties()), signatureVerifier);
@@ -476,6 +603,16 @@ class RequestAuthorizerTest {
                 .normalized();
     }
 
+    private AuthPolicy optionalPolicy() {
+        return AuthPolicy.builder()
+                .policyCode(POLICY)
+                .accessMode(AccessMode.OPTIONAL)
+                .allowedClientTypes(List.of("MOBILE"))
+                .enabled(true)
+                .build()
+                .normalized();
+    }
+
     private AuthPolicy vehiclePolicy() {
         return AuthPolicy.builder()
                 .policyCode(POLICY)
@@ -516,6 +653,10 @@ class RequestAuthorizerTest {
 
         @Override
         public Mono<AuthenticatedIdentity> verify(String token) {
+            if (verified == null) {
+                // 模拟过期/缺 kid/签名不合法：一律 401 SGW-401001
+                return Mono.error(new SgwException(SgwErrorCode.UNAUTHORIZED, "令牌无效"));
+            }
             return Mono.just(verified);
         }
 

@@ -1,5 +1,6 @@
 package net.hwyz.iov.cloud.edd.sgw.application;
 
+import net.hwyz.iov.cloud.edd.sgw.api.enums.AccessMode;
 import net.hwyz.iov.cloud.edd.sgw.api.vo.request.CopyRequest;
 import net.hwyz.iov.cloud.edd.sgw.api.vo.request.RouteSaveRequest;
 import net.hwyz.iov.cloud.edd.sgw.api.vo.response.RouteResponse;
@@ -9,6 +10,8 @@ import net.hwyz.iov.cloud.edd.sgw.common.PageSlice;
 import net.hwyz.iov.cloud.edd.sgw.common.SgwErrorCode;
 import net.hwyz.iov.cloud.edd.sgw.common.SgwException;
 import net.hwyz.iov.cloud.edd.sgw.config.SgwProperties;
+import net.hwyz.iov.cloud.edd.sgw.domain.catalog.SgwAppPathCatalog;
+import net.hwyz.iov.cloud.edd.sgw.domain.model.AuthPolicy;
 import net.hwyz.iov.cloud.edd.sgw.domain.model.RouteDefinition;
 import net.hwyz.iov.cloud.edd.sgw.domain.validation.PolicyValidator;
 import net.hwyz.iov.cloud.edd.sgw.domain.validation.RouteValidator;
@@ -194,7 +197,10 @@ public class RouteAdminService {
     private void checkPolicyReferences(RouteDefinition route, ValidationResult result) {
         if (route.getAuthPolicyCode() != null) {
             authPolicyRepository.findValid(route.getAuthPolicyCode())
-                    .ifPresentOrElse(policy -> result.merge(policyValidator.validateAuth(policy)),
+                    .ifPresentOrElse(policy -> {
+                        result.merge(policyValidator.validateAuth(policy));
+                        checkOptionalScope(route, policy, result);
+                    },
                             () -> result.add("authPolicyCode", "引用的认证授权策略不存在"));
         }
         if (route.getTrafficPolicyCode() != null) {
@@ -207,6 +213,28 @@ public class RouteAdminService {
                     .ifPresentOrElse(policy -> result.merge(policyValidator.validateCanary(
                                     policy, properties.getRuntime().allowedDirectHosts())),
                             () -> result.add("canaryPolicyCode", "引用的灰度策略不存在"));
+        }
+    }
+
+    /**
+     * 可选认证（EDD-SGW-DSN-CR-006 INV-1）：车控/敏感前缀严禁绑定 OPTIONAL 策略。
+     * <p>
+     * 与发布校验（{@code ConfigurationValidator}）形成双重拦截：保存/校验入口即拒绝，
+     * 避免管理员先建好非法组合、直到发布才失败。
+     *
+     * @param route  路由
+     * @param policy 认证授权策略
+     * @param result 校验结果
+     */
+    private void checkOptionalScope(RouteDefinition route, AuthPolicy policy, ValidationResult result) {
+        if (policy.getAccessMode() != AccessMode.OPTIONAL || route.getMatch() == null) {
+            return;
+        }
+        for (String path : route.getMatch().getPaths()) {
+            if (!SgwAppPathCatalog.optionalAllowed(path)) {
+                result.add("authPolicyCode", "可选认证（OPTIONAL）不得用于车控/敏感前缀：" + path);
+                return;
+            }
         }
     }
 

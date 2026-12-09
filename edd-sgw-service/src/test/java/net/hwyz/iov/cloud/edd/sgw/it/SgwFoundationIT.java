@@ -521,6 +521,103 @@ class SgwFoundationIT {
     }
 
     @Test
+    @Order(23)
+    @DisplayName("可选认证（OPTIONAL）双向语义：无令牌匿名、带令牌注入身份、坏令牌 401 不降级（TC-006-1..4）")
+    void optionalRouteDualSemantics() {
+        String authCode = optionalPolicy();
+        String routeCode = "optional-echo-" + COUNTER.incrementAndGet();
+        createRoute(Map.of(
+                "routeCode", routeCode,
+                "routeName", "可选认证回显",
+                "priority", 100,
+                "enabled", true,
+                "match", Map.of("paths", List.of("/echo-optional"), "methods", List.of("GET")),
+                "target", Map.of("type", "HTTP", "uri", "http://127.0.0.1:" + upstreamPort + "/echo-optional"),
+                "authPolicyCode", authCode));
+        publishAndWait();
+
+        // ① 无令牌：按匿名语义转发，标记 DECLARED，伪造身份头被清洗，声明元数据透传
+        EntityExchangeResult<String> anonymous = client.get().uri("/echo-optional")
+                .header("X-Client-Id", "iphone-capp")
+                .header("X-Client-Type", "MOBILE")
+                .header("X-Device-Id", "device-declared")
+                .header("X-User-Id", "forged-user")
+                .header("X-Vin", "FORGED-VIN")
+                .header("X-Scope", "forged.scope")
+                .header("X-Identity-Source", "CIAM")
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(anonymous.getStatus().value()).as(anonymous.getResponseBody()).isEqualTo(200);
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("none");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Vin")).isEqualTo("none");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Scope")).isEqualTo("none");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("DECLARED");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Client-Id")).isEqualTo("iphone-capp");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Device")).isEqualTo("device-declared");
+
+        // ② 带有效令牌：验签成功，注入令牌身份并标记 CIAM
+        EntityExchangeResult<String> authenticated = client.get().uri("/echo-optional")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", ""))
+                .header("X-User-Id", "forged-user")
+                .header("X-Vin", "FORGED-VIN")
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(authenticated.getStatus().value()).as(authenticated.getResponseBody()).isEqualTo(200);
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("user-1");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Vin")).isEqualTo("VIN1");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("CIAM");
+
+        // ③ 客户端类型不被策略允许：403，不得因「令牌有效」而放行
+        assertError(client.get().uri("/echo-optional")
+                .header("Authorization", "Bearer " + token("IVI", "VIN1", ""))
+                .exchange(), 403, "SGW-403001");
+
+        // ④ 坏令牌：401 SGW-401001，绝不降级匿名
+        assertError(client.get().uri("/echo-optional")
+                .header("Authorization", "Bearer not-a-valid-token")
+                .exchange(), 401, "SGW-401001");
+    }
+
+    @Test
+    @Order(24)
+    @DisplayName("可选认证（OPTIONAL）校验门禁：禁 scope/权限点、禁签名维度、车控前缀 400（TC-006-5）")
+    void optionalModeValidation() {
+        // ① 不允许声明 scope / 权限点
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "optional-scope-" + COUNTER.incrementAndGet(),
+                "policyName", "可选认证带 scope",
+                "accessMode", "OPTIONAL",
+                "allowedClientTypes", List.of("MOBILE"),
+                "requiredScopes", List.of("vehicle.read"),
+                "enabled", true)), 400, "SGW-400001");
+
+        // ② 不允许签名凭据维度（仅 TOKEN）
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "optional-sign-" + COUNTER.incrementAndGet(),
+                "policyName", "可选认证带签名",
+                "accessMode", "OPTIONAL",
+                "credentialRequirement", "SIGNATURE",
+                "allowedClientTypes", List.of("MOBILE"),
+                "enabled", true)), 400, "SGW-400001");
+
+        // ③ 必须声明允许的客户端类型
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                "policyCode", "optional-noclient-" + COUNTER.incrementAndGet(),
+                "policyName", "可选认证缺客户端类型",
+                "accessMode", "OPTIONAL",
+                "enabled", true)), 400, "SGW-400001");
+
+        // ④ 车控前缀配 OPTIONAL：保存口校验即被拒（INV-1）
+        String authCode = optionalPolicy();
+        assertError(signed(HttpMethod.POST, ADMIN_PREFIX + "/routes", Map.of(
+                "routeCode", "optional-unlock-" + COUNTER.incrementAndGet(),
+                "routeName", "车控可选认证",
+                "priority", 100,
+                "enabled", true,
+                "match", Map.of("paths", List.of("/unlockVehicle"), "methods", List.of("POST")),
+                "target", Map.of("type", "SERVICE", "serviceId", "rvc-service"),
+                "authPolicyCode", authCode)), 400, "SGW-400001");
+    }
+
+    @Test
     @Order(0)
     @DisplayName("V3+V4+V6 种子迁移幂等：策略 7 行 / 路由 25 行，重复执行不新增、不覆盖本地修改")
     void seedMigrationIsIdempotent() {
@@ -770,6 +867,22 @@ class SgwFoundationIT {
                     "policyCode", code,
                     "policyName", "匿名回显",
                     "accessMode", "ANONYMOUS",
+                    "enabled", true));
+        }
+        return code;
+    }
+
+    /**
+     * 可选认证策略（EDD-SGW-DSN-CR-006）：路由与策略由管理员手工维护，本用例仅验证类型行为
+     */
+    private String optionalPolicy() {
+        String code = "it-optional";
+        if (createdPolicies.add(code)) {
+            adminJson(HttpMethod.POST, ADMIN_PREFIX + "/policies/auth", Map.of(
+                    "policyCode", code,
+                    "policyName", "可选认证回显",
+                    "accessMode", "OPTIONAL",
+                    "allowedClientTypes", List.of("MOBILE"),
                     "enabled", true));
         }
         return code;
