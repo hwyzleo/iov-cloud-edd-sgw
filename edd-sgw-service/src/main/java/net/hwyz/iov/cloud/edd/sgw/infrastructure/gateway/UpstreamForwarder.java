@@ -33,6 +33,7 @@ import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
 
 import java.io.IOException;
+import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -105,10 +106,12 @@ public class UpstreamForwarder {
                                RetryRule retry, int attemptNo) {
         return resolveBaseUri(exchange, target)
                 .flatMap(baseUri -> {
-                    String url = buildUrl(baseUri, route.getDefinition(), exchange);
+                    URI uri = buildUpstreamUri(baseUri, route.getDefinition(), exchange);
                     WebClient.RequestBodySpec spec = webClient(policy)
                             .method(HttpMethod.valueOf(exchange.getRequest().getMethod().name()))
-                            .uri(url)
+                            // 必须以 URI 形式传递：uri(String) 会被 DefaultUriBuilderFactory 当作 URI 模板
+                            // 再次编码，导致已编码的 %XX 变成 %25XX，上游收到字面百分号串
+                            .uri(uri)
                             .headers(headers -> applyHeaders(exchange, route.getDefinition(), headers, requestId));
                     WebClient.RequestHeadersSpec<?> headersSpec;
                     if (bufferedBody == null) {
@@ -150,8 +153,16 @@ public class UpstreamForwarder {
                 });
     }
 
-    private String buildUrl(String baseUri, RouteDefinition route, ServerWebExchange exchange) {
-        String path = exchange.getRequest().getPath().pathWithinApplication().value();
+    /**
+     * 构造上游URI：路径与查询串均按“已编码”语义原样透传，不做解码后再编码。
+     *
+     * @param baseUri  上游基础地址
+     * @param route    路由定义
+     * @param exchange 交换
+     * @return 上游URI
+     */
+    private URI buildUpstreamUri(String baseUri, RouteDefinition route, ServerWebExchange exchange) {
+        String path = rawPathWithinApplication(exchange);
         RouteTransform transform = route.getTransform();
         if (transform != null && transform.getRewritePath() != null) {
             RewritePath rewritePath = transform.getRewritePath();
@@ -162,7 +173,31 @@ public class UpstreamForwarder {
         String base = baseUri.endsWith("/") ? baseUri.substring(0, baseUri.length() - 1) : baseUri;
         String normalizedPath = path.startsWith("/") ? path : "/" + path;
         String query = exchange.getRequest().getURI().getRawQuery();
-        return base + normalizedPath + (query == null || query.isEmpty() ? "" : "?" + query);
+        String url = base + normalizedPath + (query == null || query.isEmpty() ? "" : "?" + query);
+        try {
+            return URI.create(url);
+        } catch (IllegalArgumentException error) {
+            throw new SgwException(SgwErrorCode.VALIDATION_FAILED, "请求路径或查询串包含非法字符", error);
+        }
+    }
+
+    /**
+     * 取去除上下文路径后的原始（已编码）路径，保证 %XX 不被解码。
+     *
+     * @param exchange 交换
+     * @return 原始路径
+     */
+    private String rawPathWithinApplication(ServerWebExchange exchange) {
+        String rawPath = exchange.getRequest().getURI().getRawPath();
+        String contextPath = exchange.getRequest().getPath().contextPath().value();
+        if (rawPath == null || rawPath.isEmpty()) {
+            return "/";
+        }
+        if (!contextPath.isEmpty() && rawPath.startsWith(contextPath)) {
+            String stripped = rawPath.substring(contextPath.length());
+            return stripped.isEmpty() ? "/" : stripped;
+        }
+        return rawPath;
     }
 
     private void applyHeaders(ServerWebExchange exchange, RouteDefinition route, HttpHeaders headers,
