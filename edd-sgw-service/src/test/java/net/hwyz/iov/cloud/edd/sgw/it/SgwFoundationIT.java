@@ -123,6 +123,17 @@ class SgwFoundationIT {
             registry.add("sgw.security.internal.clients.mpt", () -> SECRET);
             registry.add("sgw.security.app.base-uri",
                     () -> "http://127.0.0.1:" + appKeysPort + "/api/service/app-key/v1");
+            // 本地服务发现：将种子路由 mkt-cms 指向本地回显上游，验证 /api/mobile/service/v1/** 真实转发
+            registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].instanceId",
+                    () -> "mkt-cms-it");
+            registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].serviceId",
+                    () -> "mkt-cms");
+            registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].host",
+                    () -> "127.0.0.1");
+            registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].port",
+                    () -> upstreamPort);
+            registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].secure",
+                    () -> false);
             registry.add("sgw.security.app.key-refresh-interval-seconds", () -> "1");
             registry.add("sgw.security.app.negative-cache-ttl-seconds", () -> "1");
             registry.add("sgw.security.app.mismatch-refresh-cooldown-millis", () -> "0");
@@ -618,22 +629,101 @@ class SgwFoundationIT {
     }
 
     @Test
+    @Order(25)
+    @DisplayName("服务页路由：/api/mobile/service/v1/** 转发 mkt-cms，匿名清洗/令牌注入/坏令牌 401 不降级（CR-007）")
+    void servicePageRouteForwardsToMktCmsWithOptionalSemantics() {
+        reseed();
+        Map<String, Object> seed = jdbcTemplate.queryForMap(
+                "SELECT r.target_type, r.target_value, r.match_json, p.access_mode, p.allowed_client_types, "
+                        + "p.required_scopes, p.required_permissions, p.credential_requirement "
+                        + "FROM sgw_route r JOIN sgw_auth_policy p ON p.policy_code = r.auth_policy_code "
+                        + "WHERE r.route_code = 'mobile-service-v1'");
+        assertThat(seed.get("target_type")).isEqualTo("SERVICE");
+        assertThat(seed.get("target_value")).isEqualTo("mkt-cms");
+        assertThat(String.valueOf(seed.get("match_json"))).contains("/api/mobile/service/v1/**");
+        assertThat(seed.get("access_mode")).isEqualTo("OPTIONAL");
+        assertThat(seed.get("allowed_client_types")).isEqualTo("MOBILE");
+        assertThat(seed.get("required_scopes")).isNull();
+        assertThat(seed.get("required_permissions")).isNull();
+        assertThat(seed.get("credential_requirement")).isEqualTo("TOKEN");
+        publishAndWait();
+
+        // ① 无令牌：匿名清洗伪造身份头、不注入身份，声明型元数据透传，标记 DECLARED
+        EntityExchangeResult<String> anonymous = client.get().uri("/api/mobile/service/v1/pages/current")
+                .header("X-Client-Id", "iphone-capp")
+                .header("X-Client-Type", "MOBILE")
+                .header("X-Device-Id", "device-declared")
+                .header("X-User-Id", "forged-user")
+                .header("X-Username", "forged-name")
+                .header("X-Vin", "FORGED-VIN")
+                .header("X-Scope", "forged.scope")
+                .header("X-Internal-Client", "mpt")
+                .header("X-Identity-Source", "CIAM")
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(anonymous.getStatus().value()).as(anonymous.getResponseBody()).isEqualTo(200);
+        assertThat(anonymous.getResponseBody()).isEqualTo("ok");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Path"))
+                .isEqualTo("/api/mobile/service/v1/pages/current");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("none");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Vin")).isEqualTo("none");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Scope")).isEqualTo("none");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("DECLARED");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Client-Id")).isEqualTo("iphone-capp");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Client-Type")).isEqualTo("MOBILE");
+        assertThat(anonymous.getResponseHeaders().getFirst("X-Echo-Device")).isEqualTo("device-declared");
+
+        // ② 有效令牌：验签成功注入受信身份头，标记 CIAM
+        EntityExchangeResult<String> authenticated = client.get().uri("/api/mobile/service/v1/pages/current")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", ""))
+                .header("X-User-Id", "forged-user")
+                .header("X-Vin", "FORGED-VIN")
+                .header("X-Identity-Source", "DECLARED")
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(authenticated.getStatus().value()).as(authenticated.getResponseBody()).isEqualTo(200);
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Path"))
+                .isEqualTo("/api/mobile/service/v1/pages/current");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("user-1");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Client-Id")).isEqualTo("client-1");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Client-Type")).isEqualTo("MOBILE");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Device")).isEqualTo("device-1");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Vin")).isEqualTo("VIN1");
+        assertThat(authenticated.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("CIAM");
+
+        // ③ 客户端类型不被策略允许：403；声明类型与令牌不符：401
+        assertError(client.get().uri("/api/mobile/service/v1/pages/current")
+                .header("Authorization", "Bearer " + token("IVI", "VIN1", ""))
+                .exchange(), 403, "SGW-403001");
+        assertError(client.get().uri("/api/mobile/service/v1/pages/current")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", ""))
+                .header("X-Client-Type", "IVI")
+                .exchange(), 401, "SGW-401001");
+
+        // ④ 无效/过期令牌：401 SGW-401001，绝不降级匿名 200
+        assertError(client.get().uri("/api/mobile/service/v1/pages/current")
+                .header("Authorization", "Bearer not-a-valid-token")
+                .exchange(), 401, "SGW-401001");
+        assertError(client.get().uri("/api/mobile/service/v1/pages/current")
+                .header("Authorization", "Bearer " + expiredToken())
+                .exchange(), 401, "SGW-401001");
+    }
+
+    @Test
     @Order(0)
-    @DisplayName("V3+V4+V6 种子迁移幂等：策略 7 行 / 路由 25 行，重复执行不新增、不覆盖本地修改")
+    @DisplayName("V3+V4+V6+V7 种子迁移幂等：策略 8 行 / 路由 26 行，重复执行不新增、不覆盖本地修改")
     void seedMigrationIsIdempotent() {
         reseed();
-        assertThat(countRows("sgw_auth_policy")).isEqualTo(7);
-        assertThat(countRows("sgw_route")).isEqualTo(25);
+        assertThat(countRows("sgw_auth_policy")).isEqualTo(8);
+        assertThat(countRows("sgw_route")).isEqualTo(26);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sgw_auth_policy "
                 + "WHERE credential_requirement = 'TOKEN'", Integer.class))
-                .as("V5 默认值必须使存量策略保持仅令牌（向后兼容）").isEqualTo(7);
+                .as("V5 默认值及 V7 显式 TOKEN 必须使全部策略为仅令牌（向后兼容）").isEqualTo(8);
 
         reseed();
-        assertThat(countRows("sgw_auth_policy")).isEqualTo(7);
-        assertThat(countRows("sgw_route")).isEqualTo(25);
+        assertThat(countRows("sgw_auth_policy")).isEqualTo(8);
+        assertThat(countRows("sgw_route")).isEqualTo(26);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sgw_auth_policy "
                 + "WHERE credential_requirement = 'TOKEN'", Integer.class))
-                .as("V5 默认值必须使存量策略保持仅令牌（向后兼容）").isEqualTo(7);
+                .as("V5 默认值及 V7 显式 TOKEN 必须使全部策略为仅令牌（向后兼容）").isEqualTo(8);
 
         jdbcTemplate.update("UPDATE sgw_auth_policy SET policy_name = ? WHERE policy_code = ?",
                 "本地改名", "sgw-mobile-user");
@@ -652,7 +742,7 @@ class SgwFoundationIT {
 
         CompiledSnapshot snapshot = snapshotManager.current();
         assertThat(snapshot).isNotNull();
-        assertThat(snapshot.getRoutes()).hasSize(25);
+        assertThat(snapshot.getRoutes()).hasSize(26);
         RouteMatcher matcher = new RouteMatcher();
         for (SgwAppPathCatalog.AppPrefix prefix : SgwAppPathCatalog.APP_IN_USE_PREFIXES) {
             String probe = probePath(prefix.prefix());
@@ -1202,7 +1292,7 @@ class SgwFoundationIT {
 
     private void reseed() {
         for (String script : List.of(migrationScript(SeedSql.ROUTE_FILE), migrationScript(SeedSql.V4_ROUTE_FILE),
-                migrationScript(SeedSql.V6_ROUTE_FILE))) {
+                migrationScript(SeedSql.V6_ROUTE_FILE), migrationScript(SeedSql.V7_ROUTE_FILE))) {
             for (String statement : script.split(";")) {
                 if (statement.contains("INSERT INTO")) {
                     jdbcTemplate.execute(statement);
@@ -1392,6 +1482,24 @@ class SgwFoundationIT {
         return InternalHmacVerifier.hmacSha256Hex(SECRET, canonical);
     }
 
+    private String expiredToken() {
+        Map<String, Object> claims = new LinkedHashMap<>();
+        claims.put("sub", "user-1");
+        claims.put("client_id", "client-1");
+        claims.put("client_type", "MOBILE");
+        claims.put("device_id", "device-1");
+        claims.put("session_id", "session-1");
+        claims.put("scope", "");
+        return Jwts.builder()
+                .header().keyId("it-kid").and()
+                .claims(claims)
+                .issuer(ISSUER)
+                .issuedAt(new Date(System.currentTimeMillis() - 1_200_000))
+                .expiration(new Date(System.currentTimeMillis() - 600_000))
+                .signWith(keyPair.getPrivate(), Jwts.SIG.RS256)
+                .compact();
+    }
+
     private String token(String clientType, String vehicleId, String scope) {
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("sub", "user-1");
@@ -1453,6 +1561,7 @@ class SgwFoundationIT {
                     response.header("X-Echo-Client-Type", clientType);
                     response.header("X-Echo-Identity-Source", identitySource);
                     response.header("X-Echo-App-Id", appId);
+                    response.header("X-Echo-Path", path);
                     if (path.startsWith("/slow")) {
                         return response.sendString(Mono.delay(Duration.ofSeconds(2)).map(ignored -> "slow")).then();
                     }

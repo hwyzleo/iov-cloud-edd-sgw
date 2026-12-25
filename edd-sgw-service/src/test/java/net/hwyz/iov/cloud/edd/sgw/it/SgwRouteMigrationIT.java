@@ -68,15 +68,15 @@ class SgwRouteMigrationIT {
                 .baselineVersion("1")
                 .validateOnMigrate(true)
                 .load();
-        assertThat(flyway.migrate().migrationsExecuted).as("V1..V6 应全部执行").isEqualTo(6);
+        assertThat(flyway.migrate().migrationsExecuted).as("V1..V7 应全部执行").isEqualTo(7);
     }
 
     @Test
     @Order(1)
     @DisplayName("B-2：V3 基线 + V4 补登的路由与策略全部落库（且无内部服务域前缀）")
     void seedsApplied() throws SQLException {
-        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V3 5 + V4 1 + V6 1 策略").isEqualTo(7);
-        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V3 10 + V4 7 + V6 8 路由").isEqualTo(25);
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V3 5 + V4 1 + V6 1 + V7 1 策略").isEqualTo(8);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V3 10 + V4 7 + V6 8 + V7 1 路由").isEqualTo(26);
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy WHERE access_mode = 'INTERNAL'"))
                 .as("网关不存在内部服务域访问模式").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE JSON_SEARCH(match_json, 'one', '/api/service/%') "
@@ -87,6 +87,12 @@ class SgwRouteMigrationIT {
                 .as("种子路由不得存在空策略").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy WHERE access_mode = 'ANONYMOUS'"))
                 .as("匿名策略仅限认证入口、开放平台与 App 公开内容").isEqualTo(4);
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy WHERE access_mode = 'OPTIONAL'"))
+                .as("V7 仅登记 1 条服务页 OPTIONAL 策略").isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE route_code = 'mobile-service-v1' "
+                + "AND target_type = 'SERVICE' AND target_value = 'mkt-cms' "
+                + "AND auth_policy_code = 'sgw-mobile-optional'"))
+                .as("V7 服务页路由必须指向 SERVICE / mkt-cms 并绑定 OPTIONAL 策略").isEqualTo(1);
         assertThat(count("SELECT COUNT(*) FROM sgw_route r JOIN sgw_auth_policy p ON p.policy_code = r.auth_policy_code "
                 + "WHERE p.access_mode = 'ANONYMOUS' AND r.route_code LIKE 'mobile-vehicle-%'"))
                 .as("车控路由不得命中匿名策略").isZero();
@@ -182,10 +188,46 @@ class SgwRouteMigrationIT {
                 + "GROUP BY route_code HAVING COUNT(*) > 1) t")).as("路由编码唯一").isZero();
     }
 
+    @Test
+    @Order(6)
+    @DisplayName("V7 服务页路由与 OPTIONAL 策略落库契约，且可幂等重跑")
+    void v7ServiceRouteAndOptionalPolicyAreIdempotent() throws SQLException {
+        Map<String, String> policy = queryOne("SELECT access_mode, credential_requirement, "
+                + "allowed_client_types, required_scopes, required_permissions FROM sgw_auth_policy "
+                + "WHERE policy_code = 'sgw-mobile-optional'");
+        assertThat(policy).isNotEmpty();
+        assertThat(policy.get("access_mode")).isEqualTo("OPTIONAL");
+        assertThat(policy.get("credential_requirement")).isEqualTo("TOKEN");
+        assertThat(policy.get("allowed_client_types")).isEqualTo("MOBILE");
+        assertThat(policy.get("required_scopes")).isNull();
+        assertThat(policy.get("required_permissions")).isNull();
+
+        Map<String, String> route = queryOne("SELECT target_type, target_value, auth_policy_code, match_json "
+                + "FROM sgw_route WHERE route_code = 'mobile-service-v1'");
+        assertThat(route).isNotEmpty();
+        assertThat(route.get("target_type")).isEqualTo("SERVICE");
+        assertThat(route.get("target_value")).isEqualTo("mkt-cms");
+        assertThat(route.get("auth_policy_code")).isEqualTo("sgw-mobile-optional");
+        assertThat(route.get("match_json")).contains("/api/mobile/service/v1/**");
+
+        long policies = count("SELECT COUNT(*) FROM sgw_auth_policy");
+        long routes = count("SELECT COUNT(*) FROM sgw_route");
+        rerunV7();
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).isEqualTo(policies);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).isEqualTo(routes);
+    }
+
     private void rerunV6() throws SQLException {
         try (Connection connection = DriverManager.getConnection(url(), USERNAME, PASSWORD);
              Statement statement = connection.createStatement()) {
             statement.execute(SeedSql.loadV6());
+        }
+    }
+
+    private void rerunV7() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(url(), USERNAME, PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute(SeedSql.loadV7());
         }
     }
 

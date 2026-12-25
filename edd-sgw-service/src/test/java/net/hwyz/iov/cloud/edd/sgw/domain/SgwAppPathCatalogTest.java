@@ -182,7 +182,8 @@ class SgwAppPathCatalogTest {
         }
 
         for (String content : List.of("/api/mobile/comm/v1/**", "/api/mobile/explore/v1/**",
-                "/api/mobile/mall/v1/**", "/api/mobile/vehicleBody/v1/**", "/api/mobile/activity/v1/**")) {
+                "/api/mobile/mall/v1/**", "/api/mobile/vehicleBody/v1/**", "/api/mobile/activity/v1/**",
+                "/api/mobile/service/v1/**")) {
             assertThat(SgwAppPathCatalog.optionalAllowed(content))
                     .as("内容型前缀 %s 允许 OPTIONAL", content).isTrue();
         }

@@ -53,6 +53,18 @@ class SgwSeedMigrationTest {
     }
 
     @Test
+    @DisplayName("全量种子闭合：V3+V4+V6+V7 策略 8 行 / 路由 26 行，引用不悬空")
+    void allSeedReferencesClosed() {
+        assertThat(SeedSql.allPolicies()).hasSize(8);
+        assertThat(SeedSql.allRoutes()).hasSize(26);
+        Set<String> policies = SeedSql.allPolicies().stream().map(SeedSql.SeedPolicy::policyCode)
+                .collect(Collectors.toSet());
+        Set<String> referenced = SeedSql.allRoutes().stream().map(SeedSql.SeedRoute::authPolicyCode)
+                .collect(Collectors.toSet());
+        assertThat(referenced).isEqualTo(policies);
+    }
+
+    @Test
     @DisplayName("R1 车机认证入口仅按路径选路（BLK-5）")
     void iviAuthRouteIsPathOnly() {
         String sql = SeedSql.load();
@@ -64,9 +76,9 @@ class SgwSeedMigrationTest {
     }
 
     @Test
-    @DisplayName("防回归：V3/V4/V6 不得出现内部服务域前缀与 INTERNAL 访问模式")
+    @DisplayName("防回归：V3/V4/V6/V7 不得出现内部服务域前缀与 INTERNAL 访问模式")
     void noInternalServiceDomainSeeded() {
-        for (String sql : List.of(SeedSql.load(), SeedSql.loadV4(), SeedSql.loadV6())) {
+        for (String sql : List.of(SeedSql.load(), SeedSql.loadV4(), SeedSql.loadV6(), SeedSql.loadV7())) {
             assertThat(sql).as("迁移脚本不得登记内部服务域前缀").doesNotContain("/api/service/");
             assertThat(sql).as("迁移脚本不得声明 INTERNAL 访问模式").doesNotContain("INTERNAL");
             assertThat(sql).as("迁移脚本不得登记内部服务域策略").doesNotContain("sgw-internal-service");
@@ -76,7 +88,7 @@ class SgwSeedMigrationTest {
                         .allSatisfy(path -> assertThat(path).doesNotContain("/api/service/")));
         assertThat(SeedSql.allPolicies())
                 .allSatisfy(policy -> assertThat(policy.accessMode())
-                        .isIn("ANONYMOUS", "AUTHENTICATED"));
+                        .isIn("ANONYMOUS", "AUTHENTICATED", "OPTIONAL"));
     }
 
     @Test
@@ -95,7 +107,7 @@ class SgwSeedMigrationTest {
     @Test
     @DisplayName("种子不登记 SGW 管理面前缀")
     void adminPrefixNotSeeded() {
-        SeedSql.routes().forEach(route -> route.paths()
+        SeedSql.allRoutes().forEach(route -> route.paths()
                 .forEach(path -> assertThat(path).doesNotStartWith("/api/service/sgw/v1")));
     }
 

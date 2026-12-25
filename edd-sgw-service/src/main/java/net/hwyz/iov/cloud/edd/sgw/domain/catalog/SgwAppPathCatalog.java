@@ -38,7 +38,9 @@ public final class SgwAppPathCatalog {
             // 公开商品浏览子路径显式登记，由 V6 mobile-mall-content-v1 承接。
             "/api/mobile/mall/v1/categories", "/api/mobile/mall/v1/products/**",
             "/api/mobile/mall/v1/recommend/products", "/api/mobile/mall/v1/channels",
-            "/api/mobile/mall/v1/banners", "/api/mobile/mall/v1/topics/**");
+            "/api/mobile/mall/v1/banners", "/api/mobile/mall/v1/topics/**",
+            // 服务页移动路由（EDD-SGW-DSN-CR-007）：先登记网关路由与策略，iOS 调用点随后续 iOS CR 合入。
+            "/api/mobile/service/v1/**");
 
     /**
      * App 在用前缀（A1–A6 为 V3 基线；A7–A13 为终审 B-2 补登）
@@ -75,6 +77,9 @@ public final class SgwAppPathCatalog {
                     false),
             new AppPrefix("/api/mobile/comm/v1/**", "mobile-comm-v1", AccessMode.AUTHENTICATED, "mkt-comm", false),
             new AppPrefix("/api/mobile/points/v1/**", "mobile-points-v1", AccessMode.AUTHENTICATED, "mkt-points",
+                    false),
+            // ---- CR-007 服务页（OPTIONAL：匿名可读 / 带令牌个性化，令牌无效 401 不降级）----
+            new AppPrefix("/api/mobile/service/v1/**", "mobile-service-v1", AccessMode.OPTIONAL, "mkt-cms",
                     false));
 
     /**
