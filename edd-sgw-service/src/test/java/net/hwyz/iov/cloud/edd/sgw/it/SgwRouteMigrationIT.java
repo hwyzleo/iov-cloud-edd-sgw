@@ -1,7 +1,9 @@
 package net.hwyz.iov.cloud.edd.sgw.it;
 
+import net.hwyz.iov.cloud.edd.sgw.common.Json;
 import net.hwyz.iov.cloud.edd.sgw.support.SeedSql;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
@@ -26,12 +28,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * V3 + V4 真实库迁移集成测试（EDD-SGW-DSN-CR-003 终审修复 B-2 / B-3）。
  * <p>
- * 在本地 MySQL 上真实执行 {@code V1}–{@code V4} Flyway 迁移并断言：
+ * 在本地 MySQL 上真实执行 {@code V1}–{@code V8} Flyway 迁移并断言：
  * <ul>
- *     <li>V3 基线 5 策略 / 10 路由 + V4 补登 1 策略 / 7 路由全部落库；</li>
- *     <li>V4 可幂等重跑（重复执行脚本不再产生任何新行）；</li>
+ *     <li>V3 基线 + V4 补登 + V6 业务域 + V7 服务页 + V8 能源路由全部落库（8 策略 / 27 路由）；</li>
+ *     <li>V4/V6/V7/V8 可幂等重跑（重复执行脚本不再产生任何新行）；</li>
  *     <li>车控路由在库中为 AUTHENTICATED + MOBILE + scope/权限点，显式断言不是 ANONYMOUS；</li>
- *     <li>存量空策略路由按路径前缀被回填，运营已显式配置的行不被覆盖。</li>
+ *     <li>存量空策略路由按路径前缀被回填，运营已显式配置的行不被覆盖；</li>
+ *     <li>迁移只写草稿不自动发布；回滚可置 enabled=0 / row_valid=0 而不删除行。</li>
  * </ul>
  * 使用独立库 {@code db_sgw_v4_it}，与 {@code SgwFoundationIT}（{@code db_sgw_it}）隔离；
  * MySQL 不可用时由 {@link InfrastructureCondition} 跳过（与既有 IT 模式一致）。
@@ -68,7 +71,7 @@ class SgwRouteMigrationIT {
                 .baselineVersion("1")
                 .validateOnMigrate(true)
                 .load();
-        assertThat(flyway.migrate().migrationsExecuted).as("V1..V7 应全部执行").isEqualTo(7);
+        assertThat(flyway.migrate().migrationsExecuted).as("V1..V8 应全部执行").isEqualTo(8);
     }
 
     @Test
@@ -76,7 +79,11 @@ class SgwRouteMigrationIT {
     @DisplayName("B-2：V3 基线 + V4 补登的路由与策略全部落库（且无内部服务域前缀）")
     void seedsApplied() throws SQLException {
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V3 5 + V4 1 + V6 1 + V7 1 策略").isEqualTo(8);
-        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V3 10 + V4 7 + V6 8 + V7 1 路由").isEqualTo(26);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V3 10 + V4 7 + V6 8 + V7 1 + V8 1 路由").isEqualTo(27);
+        assertThat(count("SELECT COUNT(*) FROM sgw_config_version"))
+                .as("迁移只写草稿，不得自动发布配置版本").isZero();
+        assertThat(count("SELECT COUNT(*) FROM sgw_publication"))
+                .as("迁移只写草稿，不得自动产生发布记录").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy WHERE access_mode = 'INTERNAL'"))
                 .as("网关不存在内部服务域访问模式").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE JSON_SEARCH(match_json, 'one', '/api/service/%') "
@@ -93,6 +100,10 @@ class SgwRouteMigrationIT {
                 + "AND target_type = 'SERVICE' AND target_value = 'mkt-cms' "
                 + "AND auth_policy_code = 'sgw-mobile-optional'"))
                 .as("V7 服务页路由必须指向 SERVICE / mkt-cms 并绑定 OPTIONAL 策略").isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE route_code = 'mobile-energy-v1' "
+                + "AND target_type = 'SERVICE' AND target_value = 'iov-es' "
+                + "AND auth_policy_code = 'sgw-mobile-user'"))
+                .as("V8 能源路由必须指向 SERVICE / iov-es 并复用 sgw-mobile-user").isEqualTo(1);
         assertThat(count("SELECT COUNT(*) FROM sgw_route r JOIN sgw_auth_policy p ON p.policy_code = r.auth_policy_code "
                 + "WHERE p.access_mode = 'ANONYMOUS' AND r.route_code LIKE 'mobile-vehicle-%'"))
                 .as("车控路由不得命中匿名策略").isZero();
@@ -215,6 +226,86 @@ class SgwRouteMigrationIT {
         rerunV7();
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).isEqualTo(policies);
         assertThat(count("SELECT COUNT(*) FROM sgw_route")).isEqualTo(routes);
+    }
+
+    @Test
+    @Order(7)
+    @DisplayName("V8 能源路由精确契约落库，且可幂等重跑、不覆盖管理员修改")
+    void v8EnergyRouteContractAndIdempotency() throws SQLException {
+        Map<String, String> route = queryOne("SELECT route_name, description, priority, enabled, match_json, "
+                + "target_type, target_value, client_types, transform_json, auth_policy_code, traffic_policy_code, "
+                + "canary_policy_code, row_version, row_valid, create_by FROM sgw_route "
+                + "WHERE route_code = 'mobile-energy-v1'");
+        assertThat(route).isNotEmpty();
+        assertThat(route.get("route_name")).isEqualTo("手机能源服务");
+        assertThat(route.get("description")).contains("/api/mobile/energy/**").contains("iov-es")
+                .contains("sgw-mobile-user");
+        assertThat(route.get("priority")).isEqualTo("271");
+        assertThat(route.get("enabled")).isEqualTo("1");
+        assertThat(Json.tree(route.get("match_json")).get("paths").toString())
+                .isEqualTo("[\"/api/mobile/energy/**\"]");
+        for (String emptyField : List.of("methods", "hosts", "headers", "queryParams", "clientTypes")) {
+            assertThat(Json.tree(route.get("match_json")).get(emptyField).size())
+                    .as("match_json.%s 必须为空数组", emptyField).isZero();
+        }
+        assertThat(route.get("target_type")).isEqualTo("SERVICE");
+        assertThat(route.get("target_value")).isEqualTo("iov-es");
+        assertThat(route.get("client_types")).isEqualTo("MOBILE");
+        assertThat(route.get("transform_json")).isNull();
+        assertThat(route.get("auth_policy_code")).isEqualTo("sgw-mobile-user");
+        assertThat(route.get("traffic_policy_code")).isNull();
+        assertThat(route.get("canary_policy_code")).isNull();
+        assertThat(route.get("row_version")).isEqualTo("1");
+        assertThat(route.get("row_valid")).isEqualTo("1");
+        assertThat(route.get("create_by")).isEqualTo("flyway");
+
+        Map<String, String> policy = queryOne("SELECT access_mode, allowed_client_types "
+                + "FROM sgw_auth_policy WHERE policy_code = 'sgw-mobile-user'");
+        assertThat(policy).isNotEmpty();
+        assertThat(policy.get("access_mode")).isEqualTo("AUTHENTICATED");
+        assertThat(policy.get("allowed_client_types")).isEqualTo("MOBILE");
+
+        long policies = count("SELECT COUNT(*) FROM sgw_auth_policy");
+        long routes = count("SELECT COUNT(*) FROM sgw_route");
+        rerunV8();
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V8 不新增策略，重跑不得多行")
+                .isEqualTo(policies).isEqualTo(8);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V8 重跑不得产生重复行")
+                .isEqualTo(routes);
+        assertThat(count("SELECT COUNT(*) FROM (SELECT route_code FROM sgw_route "
+                + "GROUP BY route_code HAVING COUNT(*) > 1) t")).as("路由编码唯一").isZero();
+    }
+
+    @Test
+    @Order(8)
+    @DisplayName("V8 回滚口径：后续迁移置 enabled=0 / row_valid=0，禁止 DELETE")
+    void v8RollbackDisablesWithoutDelete() throws SQLException {
+        long routesBefore = count("SELECT COUNT(*) FROM sgw_route");
+        execute("UPDATE sgw_route SET enabled = 0, row_valid = 0 WHERE route_code = 'mobile-energy-v1'");
+        Map<String, String> route = queryOne("SELECT enabled, row_valid FROM sgw_route "
+                + "WHERE route_code = 'mobile-energy-v1'");
+        assertThat(route).isNotEmpty();
+        assertThat(route.get("enabled")).isEqualTo("0");
+        assertThat(route.get("row_valid")).isEqualTo("0");
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("回滚禁止 DELETE，总行数不变")
+                .isEqualTo(routesBefore).isEqualTo(30);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE row_valid = 1 AND enabled = 1"))
+                .as("回滚后仅有效启用路由数减少 1").isEqualTo(routesBefore - 1);
+    }
+
+    @AfterAll
+    void dropTestDatabase() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(serverUrl(), USERNAME, PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP DATABASE IF EXISTS " + DATABASE);
+        }
+    }
+
+    private void rerunV8() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(url(), USERNAME, PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute(SeedSql.loadV8());
+        }
     }
 
     private void rerunV6() throws SQLException {

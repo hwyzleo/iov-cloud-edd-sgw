@@ -16,31 +16,47 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * App 侧经 SGW 的请求路径扫描器（EDD-SGW-DSN-CR-003 §19.2.6 TC-003-16；终审修复 B-2）。
+ * App 侧经 SGW 的请求路径扫描器（EDD-SGW-DSN-CR-003 §19.2.6 TC-003-16；终审修复 B-2；
+ * 源迁移见 EDD-SGW-DSN-CR-008 §15.1）。
  * <p>
- * 终审 B-2 的两个缺陷及本类的修复：
+ * 扫描口径：
  * <ol>
- *     <li>旧门禁正则 {@code "(/api/[^"\\]*)"} 只匹配 {@code /api/} 字面量 →
- *         漏掉 {@code /unlockVehicle}、{@code /mp/rvc/**}、{@code /mp/account/**} 等；
- *         本类同时采集「{@code request{Get,Post,Put,Delete,Patch}(path: "…")} 上下文路径」与
- *         「{@code /api/…} 字面量（含常量定义，如 AvatarRemoteAPI 的 uploadPath）」，两者取并集。</li>
- *     <li>旧门禁只扫单个 {@code TspApi.swift}；本类支持多源扫描，门禁强制纳入
- *         {@code TspApi.swift}、{@code AvatarRemoteAPI.swift}、{@code VehicleBindingService.swift}。</li>
+ *     <li>{@code request{Get,Post,Put,Delete,Patch}(path: "…")} 上下文路径与
+ *         {@code Self.<常量/函数>} 封装的路径；</li>
+ *     <li>{@code /api/…} 字符串字面量（含 {@code static let xBasePath = "/api/…"} 常量定义）；</li>
+ *     <li>按域拆分后的端点拼接 {@code ServiceAPI.energyBasePath + "/stations/nearby"}：
+ *         解析同文件内 {@code BasePath} 常量并与后缀拼成完整路径。</li>
  * </ol>
- * 一切「无法解析的路径来源」都会被 {@link #unresolvedPathReferences(String)} 暴露，由门禁断言为空，
- * 避免静默漏检（fail-closed）。
+ * iOS 源清单已从 {@code TspApi.swift}（CR-036 重构后删除）迁移到 {@code Data/Http/API/*.swift}，
+ * 并保留头像与绑车编排源。一切「无法解析的路径来源」都会被
+ * {@link #unresolvedPathReferences(String)} 暴露，由门禁断言为空，避免静默漏检（fail-closed）。
  *
  * @author hwyz_leo
  */
 public final class AppPathScanner {
 
+    private static final String IOS_ROOT = "mp/ios/iov-mp-ios-app/iov/iov/";
+
     /**
-     * iOS 源文件（相对仓库根）：真实发起 SGW 请求的三处
+     * iOS 源文件（相对仓库根）：按域拆分的 API 端点 + 头像/绑车编排调用点
      */
     public static final List<String> IOS_SOURCES = List.of(
-            "mp/ios/iov-mp-ios-app/iov/iov/Data/Http/TspApi.swift",
-            "mp/ios/iov-mp-ios-app/iov/iov/Domain/Avatar/AvatarRemoteAPI.swift",
-            "mp/ios/iov-mp-ios-app/iov/iov/Module/Vehicle/Service/VehicleBindingService.swift");
+            IOS_ROOT + "Data/Http/API/AccountProfileAPI.swift",
+            IOS_ROOT + "Data/Http/API/AuthAPI.swift",
+            IOS_ROOT + "Data/Http/API/CommunityAPI.swift",
+            IOS_ROOT + "Data/Http/API/CrmAPI.swift",
+            IOS_ROOT + "Data/Http/API/ExploreAPI.swift",
+            IOS_ROOT + "Data/Http/API/MallAPI.swift",
+            IOS_ROOT + "Data/Http/API/MessageAPI.swift",
+            IOS_ROOT + "Data/Http/API/OrderAPI.swift",
+            IOS_ROOT + "Data/Http/API/PointsAPI.swift",
+            IOS_ROOT + "Data/Http/API/PushAPI.swift",
+            IOS_ROOT + "Data/Http/API/RemoteControlAPI.swift",
+            IOS_ROOT + "Data/Http/API/ServiceAPI.swift",
+            IOS_ROOT + "Data/Http/API/VehicleBindingAPI.swift",
+            IOS_ROOT + "Data/Http/API/VehicleBodyAPI.swift",
+            IOS_ROOT + "Domain/Avatar/AvatarRemoteAPI.swift",
+            IOS_ROOT + "Module/Vehicle/Service/VehicleBindingService.swift");
 
     /** 全部路径形态字符串字面量（不限 /api/ 前缀） */
     private static final Pattern ANY_PATH_LITERAL = Pattern.compile("\"(/[^\"]*)\"");
@@ -54,6 +70,14 @@ public final class AppPathScanner {
     private static final Pattern REQUEST_SELF_REFERENCE = Pattern.compile(
             "request(?:Get|Post|Put|Delete|Patch)\\s*\\(\\s*path:\\s*[^,\\n]*?Self\\.(\\w+)");
 
+    /** 端点拼接：ServiceAPI.energyBasePath + "/stations/nearby" */
+    private static final Pattern BASE_PATH_CONCATENATION = Pattern.compile(
+            "(\\w+)\\.(\\w+)\\s*\\+\\s*\"(/[^\"]*)\"");
+
+    /** 端点拼接引用（用于未解析 BasePath 检测） */
+    private static final Pattern BASE_PATH_REFERENCE = Pattern.compile(
+            "(\\w+)\\.(\\w+)\\s*\\+\\s*\"/[^\"]*\"");
+
     /** 常量定义：static let uploadPath = "…" */
     private static final Pattern CONSTANT_DEFINITION = Pattern.compile(
             "(?:static\\s+)?let\\s+%s\\s*=\\s*\"(/[^\"]*)\"");
@@ -63,9 +87,6 @@ public final class AppPathScanner {
 
     /** 函数体内的返回值字面量 */
     private static final Pattern RETURN_LITERAL = Pattern.compile("return\\s+\"(/[^\"]*)\"");
-
-    /** Swift 字符串插值 {@code \(expr)}：路径中的动态段，扫描时剔除 */
-    private static final Pattern INTERPOLATION = Pattern.compile("\\\\\\([^)]*\\)");
 
     private AppPathScanner() {
     }
@@ -89,7 +110,20 @@ public final class AppPathScanner {
             while (reference.find()) {
                 paths.addAll(resolveSelfReference(content, reference.group(1)));
             }
-            // 3) /api/ 字面量（含常量定义本体，如 static let uploadPath = "/api/…"）
+            // 3) BasePath + "/segment" 拼接（按域拆分 API 端点）
+            Matcher baseConcatenation = BASE_PATH_CONCATENATION.matcher(content);
+            while (baseConcatenation.find()) {
+                String base = resolveConstant(content, baseConcatenation.group(2));
+                if (base != null) {
+                    paths.add(normalize(base + baseConcatenation.group(3)));
+                }
+            }
+            // 4) 端点 path 计算属性直接 return "/…"（含 /mp/account/... 等非 /api/ 路径）
+            Matcher directReturn = RETURN_LITERAL.matcher(content);
+            while (directReturn.find()) {
+                paths.add(normalize(directReturn.group(1)));
+            }
+            // 5) /api/ 字面量（含常量定义本体，如 static let uploadPath = "/api/…"）
             Matcher literal = ANY_PATH_LITERAL.matcher(content);
             while (literal.find()) {
                 String normalized = normalize(literal.group(1));
@@ -199,7 +233,7 @@ public final class AppPathScanner {
      * @return 归一化路径
      */
     public static String normalize(String literal) {
-        String value = INTERPOLATION.matcher(literal).replaceAll("");
+        String value = removeInterpolations(literal);
         int query = value.indexOf('?');
         if (query >= 0) {
             value = value.substring(0, query);
@@ -213,7 +247,7 @@ public final class AppPathScanner {
     }
 
     /**
-     * 未被解析的 {@code Self.<name>} 路径来源（门禁要求为空，避免静默漏检）
+     * 未被解析的 {@code Self.<name>} / {@code Xxx.someBasePath} 路径来源（门禁要求为空，避免静默漏检）
      *
      * @param content 源文件文本
      * @return 未解析的常量/函数名
@@ -224,6 +258,13 @@ public final class AppPathScanner {
         while (reference.find()) {
             if (resolveSelfReference(content, reference.group(1)).isEmpty()) {
                 unresolved.add(reference.group(1));
+            }
+        }
+        Matcher baseReference = BASE_PATH_REFERENCE.matcher(content);
+        while (baseReference.find()) {
+            String name = baseReference.group(2);
+            if (resolveConstant(content, name) == null) {
+                unresolved.add(name);
             }
         }
         return unresolved;
@@ -248,6 +289,40 @@ public final class AppPathScanner {
             }
         }
         return resolved;
+    }
+
+    private static String resolveConstant(String content, String name) {
+        Matcher constant = Pattern.compile(String.format(CONSTANT_DEFINITION.pattern(), Pattern.quote(name)))
+                .matcher(content);
+        return constant.find() ? constant.group(1) : null;
+    }
+
+    /**
+     * 删除 Swift 字符串插值 {@code \(...)}（含嵌套括号），避免动态段污染路径匹配
+     */
+    private static String removeInterpolations(String value) {
+        StringBuilder result = new StringBuilder();
+        int index = 0;
+        while (index < value.length()) {
+            char current = value.charAt(index);
+            if (current == '\\' && index + 1 < value.length() && value.charAt(index + 1) == '(') {
+                int depth = 1;
+                index += 2;
+                while (index < value.length() && depth > 0) {
+                    char inner = value.charAt(index);
+                    if (inner == '(') {
+                        depth++;
+                    } else if (inner == ')') {
+                        depth--;
+                    }
+                    index++;
+                }
+                continue;
+            }
+            result.append(current);
+            index++;
+        }
+        return result.toString();
     }
 
 }

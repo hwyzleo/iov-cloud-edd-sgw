@@ -10,9 +10,9 @@ import java.util.List;
  * 唯一事实源：本清单与 {@code V3__sgw_route_baseline.sql} / {@code V4__sgw_app_route_coverage.sql}
  * 种子、以及 App 侧三个真实发起点同源：
  * <ul>
- *     <li>{@code mp/ios/iov-mp-ios-app/iov/iov/Data/Http/TspApi.swift}（全部 TspManager 调用）；</li>
+ *     <li>{@code mp/ios/iov-mp-ios-app/iov/iov/Data/Http/API/*.swift}（按域拆分的全部 API 端点，EDD-SGW-DSN-CR-008 起）；</li>
  *     <li>{@code mp/ios/iov-mp-ios-app/iov/iov/Domain/Avatar/AvatarRemoteAPI.swift}（头像上传，路径在常量中）；</li>
- *     <li>{@code mp/ios/iov-mp-ios-app/iov/iov/Module/Vehicle/Service/VehicleBindingService.swift}（绑定编排，路径经 TspApi）。</li>
+ *     <li>{@code mp/ios/iov-mp-ios-app/iov/iov/Module/Vehicle/Service/VehicleBindingService.swift}（绑定编排，路径经 API 域客户端）。</li>
  * </ul>
  * App 新增任何经 SGW 的调用（不限 {@code /api/} 前缀）→ 同源门禁测试立即失败
  * → 必须同步更新本清单与新增迁移（V3 发布后不可改，符合 RD-003-1）。
@@ -34,6 +34,9 @@ public final class SgwAppPathCatalog {
             // 旧版 App 仍在用的车控入口（IOV-TSP-DSN-CR-023 新版改用 /api/mobile/remote-operation/v1）；
             // 保留下发能力，避免旧客户端升级前 404。
             "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk", "/mp/rvc/**",
+            // V4 历史账号信息入口（IOS-APP-DSN-CR-036 已改用 /api/mobile/account/v1/profile）；
+            // 保留旧客户端兼容路由，直到确认无旧版在线。
+            "/account/mp/account/**",
             // 商城 App 以常量 mallBasePath + "/xxx" 拼接，扫描器只能看到基路径；
             // 公开商品浏览子路径显式登记，由 V6 mobile-mall-content-v1 承接。
             "/api/mobile/mall/v1/categories", "/api/mobile/mall/v1/products/**",
@@ -80,6 +83,9 @@ public final class SgwAppPathCatalog {
                     false),
             // ---- CR-007 服务页（OPTIONAL：匿名可读 / 带令牌个性化，令牌无效 401 不降级）----
             new AppPrefix("/api/mobile/service/v1/**", "mobile-service-v1", AccessMode.OPTIONAL, "mkt-cms",
+                    false),
+            // ---- CR-008 能源服务（AUTHENTICATED + MOBILE，复用 sgw-mobile-user）----
+            new AppPrefix("/api/mobile/energy/**", "mobile-energy-v1", AccessMode.AUTHENTICATED, "iov-es",
                     false));
 
     /**

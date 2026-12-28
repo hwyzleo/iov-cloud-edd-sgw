@@ -34,6 +34,9 @@ public final class SeedSql {
     /** V7 服务页移动路由与 OPTIONAL 策略（EDD-SGW-DSN-CR-007） */
     public static final String V7_ROUTE_FILE = "db/migration/V7__sgw_mobile_service_route.sql";
 
+    /** V8 能源移动路由（EDD-SGW-DSN-CR-008） */
+    public static final String V8_ROUTE_FILE = "db/migration/V8__sgw_mobile_energy_route.sql";
+
     private static final Pattern ROUTE_CODE = Pattern.compile("SELECT\\s+'([A-Za-z0-9_-]+)'");
 
     private static final Pattern PATHS = Pattern.compile("\"paths\":\\[([^\\]]*)]");
@@ -94,6 +97,15 @@ public final class SeedSql {
     }
 
     /**
+     * 读取 V8 迁移脚本
+     *
+     * @return 脚本文本
+     */
+    public static String loadV8() {
+        return loadFile(V8_ROUTE_FILE);
+    }
+
+    /**
      * 读取指定迁移脚本
      *
      * @param resource classpath 资源路径
@@ -147,7 +159,16 @@ public final class SeedSql {
     }
 
     /**
-     * 全量路由（V3 基线 + V4 终审修复 + V6 业务域补登 + V7 服务页路由）
+     * V8 新增路由
+     *
+     * @return 路由清单（按脚本顺序）
+     */
+    public static List<SeedRoute> routesV8() {
+        return routes(loadV8());
+    }
+
+    /**
+     * 全量路由（V3 基线 + V4 终审修复 + V6 业务域补登 + V7 服务页路由 + V8 能源路由）
      *
      * @return 路由清单（V3 在前）
      */
@@ -156,6 +177,7 @@ public final class SeedSql {
         all.addAll(routesV4());
         all.addAll(routesV6());
         all.addAll(routesV7());
+        all.addAll(routesV8());
         return all;
     }
 

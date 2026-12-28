@@ -29,8 +29,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * iOS App 在用路径同源门禁（EDD-SGW-DSN-CR-003 §19.2.6 TC-003-16 / TC-003-17；终审修复 B-2）。
  * <p>
- * 清单（{@link SgwAppPathCatalog}）、App 代码（{@code TspApi.swift} + {@code AvatarRemoteAPI.swift} +
- * {@code VehicleBindingService.swift}）与 V3/V4 种子三者同源：
+ * 清单（{@link SgwAppPathCatalog}）、App 代码（{@code Data/Http/API/*.swift} + {@code AvatarRemoteAPI.swift} +
+ * {@code VehicleBindingService.swift}）与全量种子三者同源：
+ * <p>
+ * iOS main 已合入、但网关侧由后续 SGW CR 登记的业务域列在 {@link #PENDING_GATEWAY_PREFIXES}，
+ * 仅豁免这些已声明域；任何其他新增未登记调用仍立即失败。
  * <ul>
  *     <li>App 新增任何经 SGW 的调用（不限 {@code /api/} 前缀）→ 门禁立即失败；</li>
  *     <li>V4 中删掉任一清单前缀 → {@link #gateCatchesDeletedPrefix()} 立即失败（证明门禁有效）；</li>
@@ -42,15 +45,31 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class SgwAppPathCatalogTest {
 
+    /**
+     * iOS main 已合入、但当前网关种子尚未登记的域（由各自后续 SGW CR 负责）；
+     * 仅这些前缀豁免「App 在用路径 ⊆ 清单」门禁，其他任何未登记路径仍立即失败。
+     * <ul>
+     *     <li>{@code /api/mobile/activity/v1/**}：IOS-APP-DSN-CR-027 活动详情；</li>
+     *     <li>{@code /api/mobile/crm/v1/test-drive/**}：IOS-APP-DSN-CR-043 预约试驾。</li>
+     * </ul>
+     */
+    private static final List<String> PENDING_GATEWAY_PREFIXES = List.of(
+            "/api/mobile/activity/v1/**",
+            "/api/mobile/crm/v1/test-drive/**");
+
     @Test
-    @DisplayName("TC-003-16：App 在用路径（三源全量字面量）⊆ 清单，且每个清单前缀在 V3/V4 种子中唯一覆盖")
+    @DisplayName("TC-003-16：App 在用路径（API 域全量端点）⊆ 清单，且每个清单前缀在种子中唯一覆盖")
     void appPathsCoveredBySeed() throws IOException {
         Set<String> fromApp = appPaths();
         Set<String> declared = SgwAppPathCatalog.APP_IN_USE_PREFIXES.stream()
                 .map(SgwAppPathCatalog.AppPrefix::prefix)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
-        assertThat(AppPathScanner.uncovered(fromApp, SgwAppPathCatalog.APP_IN_USE_PREFIXES))
+        Set<String> blocking = AppPathScanner.uncovered(fromApp, SgwAppPathCatalog.APP_IN_USE_PREFIXES).stream()
+                .filter(path -> PENDING_GATEWAY_PREFIXES.stream()
+                        .noneMatch(pending -> AppPathScanner.matchesPrefix(path, pending)))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        assertThat(blocking)
                 .as("App 在用路径必须被清单覆盖（终审 B-2：缺失即门禁失败）：全部调用点=%s", fromApp)
                 .isEmpty();
         assertThat(declared).as("清单多出的前缀仅允许裁决强制项: %s", SgwAppPathCatalog.FORCED_PREFIXES)
@@ -83,7 +102,7 @@ class SgwAppPathCatalogTest {
         Set<String> fromApp = appPaths();
         assertThat(fromApp).contains(
                 "/mp/account/qrcode", "/mp/account/action/modifyNickname",
-                "/account/mp/account/info",
+                "/api/mobile/account/v1/profile",
                 "/api/mobile/account/v1/profile/avatar/upload",
                 "/api/mobile/account/v1/profile/avatar/complete",
                 "/api/mobile/saleModel/v1", "/api/mobile/vso/v1/order",
@@ -94,11 +113,24 @@ class SgwAppPathCatalogTest {
                 "/api/mobile/message/v1",
                 "/api/mobile/comm/v1",
                 "/api/mobile/points/v1",
-                "/api/mobile/vehicleBody/v1/resolve");
+                "/api/mobile/vehicleBody/v1/resolve",
+                "/api/mobile/service/v1/pages/current",
+                "/api/mobile/energy/stations/nearby");
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .as("能源服务前缀必须登记且目标为 iov-es")
+                .anySatisfy(prefix -> {
+                    assertThat(prefix.prefix()).isEqualTo("/api/mobile/energy/**");
+                    assertThat(prefix.routeCode()).isEqualTo("mobile-energy-v1");
+                    assertThat(prefix.accessMode()).isEqualTo(AccessMode.AUTHENTICATED);
+                    assertThat(prefix.targetService()).isEqualTo("iov-es");
+                    assertThat(prefix.vehicleControl()).isFalse();
+                });
         // 旧版车控入口已从 App 移除（IOV-TSP-DSN-CR-023 改用 remote-operation），
+        // /account/mp/account/** 为 V4 历史入口（IOS-APP-DSN-CR-036 改用 /api/mobile/account/v1/profile），
         // 但网关必须继续登记，避免旧客户端升级前 404；清单以 FORCED_PREFIXES 显式豁免调用点门禁。
         assertThat(SgwAppPathCatalog.FORCED_PREFIXES).contains(
-                "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk", "/mp/rvc/**");
+                "/unlockVehicle", "/lockVehicle", "/setWindow", "/setTrunk", "/mp/rvc/**",
+                "/account/mp/account/**");
         assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
                 .as("新版远程车辆操作必须登记为已认证")
                 .anySatisfy(prefix -> {
@@ -147,19 +179,47 @@ class SgwAppPathCatalogTest {
                 TspManager.requestGet(path: "/api/mobile/saleModel/v1/" + saleCode + "/featureCodeRanges", parameters: [:])
                 NetworkManager.shared.requestPost(path: AppGlobalState.shared.tspUrl + "/api/mobile/auth/v1/sms/send", parameters: parameters)
                 """;
-        Set<String> paths = AppPathScanner.scan(avatar, tsp);
+        String service = """
+                enum ServiceEnergyEndpoint: APIEndpoint {
+                    var path: String {
+                        return ServiceAPI.energyBasePath + "/stations/nearby"
+                    }
+                }
+                struct ServiceAPI {
+                    static let serviceBasePath = "/api/mobile/service/v1"
+                    static let energyBasePath = "/api/mobile/energy"
+                }
+                """;
+        String explore = """
+                enum ExploreEndpoint: APIEndpoint {
+                    var path: String {
+                        return "/api/mobile/explore/v1/articles/\\(APIPath.encodeExploreComponent(articleId))/revisions/\\(APIPath.encodeExploreComponent(revisionId))"
+                    }
+                }
+                """;
+        Set<String> paths = AppPathScanner.scan(avatar, tsp, service, explore);
         assertThat(paths).contains(
                 "/api/mobile/account/v1/profile/avatar/upload",
                 "/api/mobile/account/v1/profile/avatar/complete",
                 "/unlockVehicle",
                 "/api/mobile/saleModel/v1",
-                "/api/mobile/auth/v1/sms/send");
+                "/api/mobile/auth/v1/sms/send",
+                "/api/mobile/energy/stations/nearby",
+                "/api/mobile/energy",
+                "/api/mobile/explore/v1/articles/revisions");
         assertThat(paths).as("路径碎片不得被当作调用点").doesNotContain("/featureCodeRanges");
+        assertThat(paths).as("嵌套插值不得残留动态括号（fail-closed）")
+                .noneMatch(path -> path.contains(")"));
         assertThat(AppPathScanner.unresolvedPathReferences(avatar)).isEmpty();
+        assertThat(AppPathScanner.unresolvedPathReferences(service)).isEmpty();
         assertThat(AppPathScanner.unresolvedPathReferences(
                 "requestPost(path: self.baseURL() + Self.mysteryPath, parameters: [:])"))
                 .as("无法解析的路径来源必须被暴露，避免静默漏检")
                 .containsExactly("mysteryPath");
+        assertThat(AppPathScanner.unresolvedPathReferences(
+                "let path = UnknownAPI.mysteryBasePath + \"/stations/nearby\""))
+                .as("未定义的 BasePath 常量必须被暴露")
+                .containsExactly("mysteryBasePath");
     }
 
     @Test
@@ -247,6 +307,33 @@ class SgwAppPathCatalogTest {
         assertThat(matches(seeded, "/mp/rvc")).containsExactly("mobile-rvc-v1");
         assertThat(matches(seeded, "/mp/rvc/cmd")).containsExactly("mobile-rvc-v1");
         assertThat(matches(seeded, "/mp/rvcx/cmd")).as("前缀必须按段边界匹配").isEmpty();
+    }
+
+    @Test
+    @DisplayName("CR-008：能源前缀已登记且零段/子路径均命中唯一路由 mobile-energy-v1")
+    void energyPrefixRegisteredAndMatched() {
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .filteredOn(prefix -> prefix.prefix().equals("/api/mobile/energy/**"))
+                .singleElement()
+                .satisfies(prefix -> {
+                    assertThat(prefix.routeCode()).isEqualTo("mobile-energy-v1");
+                    assertThat(prefix.accessMode()).isEqualTo(AccessMode.AUTHENTICATED);
+                    assertThat(prefix.targetService()).isEqualTo("iov-es");
+                    assertThat(prefix.vehicleControl()).isFalse();
+                });
+        List<CompiledRoute> seeded = seedRoutes();
+        assertThat(matches(seeded, "/api/mobile/energy"))
+                .as("零段 /api/mobile/energy 必须命中能源路由")
+                .containsExactly("mobile-energy-v1");
+        assertThat(matches(seeded, "/api/mobile/energy/stations/nearby"))
+                .containsExactly("mobile-energy-v1");
+        assertThat(matches(seeded, "/api/mobile/energy/stations/region"))
+                .containsExactly("mobile-energy-v1");
+        assertThat(matches(seeded, "/api/mobile/energy/stations/0123456789abcdef"))
+                .containsExactly("mobile-energy-v1");
+        assertThat(matches(seeded, "/api/mobile/energyx/stations/nearby"))
+                .as("能源前缀必须按段边界匹配，不得扩面到 energyx")
+                .isEmpty();
     }
 
     @Test

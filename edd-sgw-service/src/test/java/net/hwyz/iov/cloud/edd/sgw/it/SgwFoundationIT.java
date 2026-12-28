@@ -12,6 +12,7 @@ import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.RouteMatcher;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.gateway.SnapshotManager;
 import net.hwyz.iov.cloud.edd.sgw.infrastructure.security.InternalHmacVerifier;
 import net.hwyz.iov.cloud.edd.sgw.support.SeedSql;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
@@ -133,6 +134,17 @@ class SgwFoundationIT {
             registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].port",
                     () -> upstreamPort);
             registry.add("spring.cloud.discovery.client.simple.instances.mkt-cms[0].secure",
+                    () -> false);
+            // 本地服务发现：将种子路由 iov-es 指向本地回显上游，验证 /api/mobile/energy/** 真实转发
+            registry.add("spring.cloud.discovery.client.simple.instances.iov-es[0].instanceId",
+                    () -> "iov-es-it");
+            registry.add("spring.cloud.discovery.client.simple.instances.iov-es[0].serviceId",
+                    () -> "iov-es");
+            registry.add("spring.cloud.discovery.client.simple.instances.iov-es[0].host",
+                    () -> "127.0.0.1");
+            registry.add("spring.cloud.discovery.client.simple.instances.iov-es[0].port",
+                    () -> upstreamPort);
+            registry.add("spring.cloud.discovery.client.simple.instances.iov-es[0].secure",
                     () -> false);
             registry.add("sgw.security.app.key-refresh-interval-seconds", () -> "1");
             registry.add("sgw.security.app.negative-cache-ttl-seconds", () -> "1");
@@ -708,19 +720,165 @@ class SgwFoundationIT {
     }
 
     @Test
+    @Order(26)
+    @DisplayName("能源路由 /api/mobile/energy/** 鉴权与转发 iov-es：401/403/身份头注入/伪造头剔除（CR-008）")
+    void energyRouteAuthAndForwardToIovEs() {
+        reseed();
+        Map<String, Object> seed = jdbcTemplate.queryForMap(
+                "SELECT r.priority, r.enabled, r.target_type, r.target_value, r.match_json, r.client_types, "
+                        + "r.transform_json, r.auth_policy_code, r.traffic_policy_code, r.canary_policy_code, "
+                        + "r.row_version, r.row_valid, r.create_by, p.access_mode, p.allowed_client_types, "
+                        + "p.required_scopes, p.required_permissions "
+                        + "FROM sgw_route r JOIN sgw_auth_policy p ON p.policy_code = r.auth_policy_code "
+                        + "WHERE r.route_code = 'mobile-energy-v1'");
+        assertThat(seed.get("priority")).isEqualTo(271);
+        assertThat(seed.get("enabled")).isEqualTo(1);
+        assertThat(seed.get("target_type")).isEqualTo("SERVICE");
+        assertThat(seed.get("target_value")).isEqualTo("iov-es");
+        assertThat(Json.tree(String.valueOf(seed.get("match_json"))).get("paths").toString())
+                .isEqualTo("[\"/api/mobile/energy/**\"]");
+        for (String emptyField : List.of("methods", "hosts", "headers", "queryParams", "clientTypes")) {
+            assertThat(Json.tree(String.valueOf(seed.get("match_json"))).get(emptyField).size())
+                    .as("match_json.%s 必须为空数组", emptyField).isZero();
+        }
+        assertThat(seed.get("client_types")).isEqualTo("MOBILE");
+        assertThat(seed.get("transform_json")).isNull();
+        assertThat(seed.get("auth_policy_code")).isEqualTo("sgw-mobile-user");
+        assertThat(seed.get("traffic_policy_code")).isNull();
+        assertThat(seed.get("canary_policy_code")).isNull();
+        assertThat(seed.get("row_version")).isEqualTo(1);
+        assertThat(seed.get("row_valid")).isEqualTo(1);
+        assertThat(seed.get("create_by")).isEqualTo("flyway");
+        assertThat(seed.get("access_mode")).isEqualTo("AUTHENTICATED");
+        assertThat(seed.get("allowed_client_types")).isEqualTo("MOBILE");
+        assertThat(seed.get("required_scopes")).isNull();
+        assertThat(seed.get("required_permissions")).isNull();
+
+        publishAndWait();
+        CompiledSnapshot snapshot = snapshotManager.current();
+        RouteMatcher matcher = new RouteMatcher();
+        for (String path : List.of("/api/mobile/energy", "/api/mobile/energy/stations/nearby",
+                "/api/mobile/energy/stations/region", "/api/mobile/energy/stations/station-001")) {
+            Optional<CompiledRoute> matched = matcher.match(snapshot,
+                    MockServerHttpRequest.get(path).build());
+            assertThat(matched).as("路径 %s 必须命中唯一能源路由", path).isPresent();
+            assertThat(matched.get().routeCode()).isEqualTo("mobile-energy-v1");
+        }
+
+        // 无令牌：401 SGW-401001 且不转发（上游回显头不存在）
+        for (String path : List.of("/api/mobile/energy", "/api/mobile/energy/stations/nearby",
+                "/api/mobile/energy/stations/region", "/api/mobile/energy/stations/station-001")) {
+            EntityExchangeResult<String> unauthorized = client.get().uri(path)
+                    .exchange().expectBody(String.class).returnResult();
+            assertThat(unauthorized.getStatus().value()).as(unauthorized.getResponseBody()).isEqualTo(401);
+            assertThat(unauthorized.getResponseBody()).contains("SGW-401001");
+            assertThat(unauthorized.getResponseHeaders().getFirst("X-Echo-Path"))
+                    .as("无令牌不得转发到上游").isNull();
+        }
+
+        // 无效/过期令牌：401 SGW-401001，绝不降级
+        assertError(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer not-a-valid-token")
+                .exchange(), 401, "SGW-401001");
+        assertError(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + expiredToken())
+                .exchange(), 401, "SGW-401001");
+
+        // client_type 非 MOBILE：403 SGW-403001
+        assertError(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + token("IVI", "VIN1", ""))
+                .exchange(), 403, "SGW-403001");
+
+        // 声明头与令牌不符：401 SGW-401001
+        assertError(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", "vehicle.read"))
+                .header("X-Client-Type", "IVI")
+                .exchange(), 401, "SGW-401001");
+        assertError(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", "vehicle.read"))
+                .header("X-Client-Id", "forged-client")
+                .exchange(), 401, "SGW-401001");
+
+        // 有效 MOBILE 令牌：注入可信身份头、重写客户端元数据、剔除伪造受信头，命中并转发 iov-es
+        EntityExchangeResult<String> forwarded = client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", "vehicle.read"))
+                .header("X-Client-Id", "client-1")
+                .header("X-Client-Type", "MOBILE")
+                .header("X-Device-Id", "forged-device")
+                .header("X-User-Id", "forged-user")
+                .header("X-Username", "forged-name")
+                .header("X-Vin", "FORGED-VIN")
+                .header("X-Scope", "forged.scope")
+                .header("X-Session-Id", "forged-session")
+                .header("X-Internal-Client", "mpt")
+                .header("X-Internal-Timestamp", "123")
+                .header("X-Internal-Nonce", "nonce")
+                .header("X-Internal-Signature", "sig")
+                .header("X-Permission", "forged-permission")
+                .header("X-Role", "forged-role")
+                .header("X-Identity-Source", "DECLARED")
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(forwarded.getStatus().value()).as(forwarded.getResponseBody()).isEqualTo(200);
+        assertThat(forwarded.getResponseBody()).isEqualTo("ok");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Path"))
+                .isEqualTo("/api/mobile/energy/stations/nearby");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-User")).isEqualTo("user-1");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Session")).isEqualTo("session-1");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Scope")).isEqualTo("vehicle.read");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Vin")).isEqualTo("VIN1");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Client-Id")).isEqualTo("client-1");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Client-Type")).isEqualTo("MOBILE");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Device")).isEqualTo("device-1");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("CIAM");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Username")).isEqualTo("none");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Internal-Client")).isEqualTo("none");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Internal-Signature")).isEqualTo("none");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Permission")).isEqualTo("none");
+        assertThat(forwarded.getResponseHeaders().getFirst("X-Echo-Role")).isEqualTo("none");
+
+        // 零段 /api/mobile/energy 亦命中并转发；令牌无 vehicle_id 时不注入 X-Vin
+        EntityExchangeResult<String> zeroSegment = client.get().uri("/api/mobile/energy")
+                .header("Authorization", "Bearer " + token("MOBILE", null, ""))
+                .exchange().expectBody(String.class).returnResult();
+        assertThat(zeroSegment.getStatus().value()).as(zeroSegment.getResponseBody()).isEqualTo(200);
+        assertThat(zeroSegment.getResponseHeaders().getFirst("X-Echo-Path")).isEqualTo("/api/mobile/energy");
+        assertThat(zeroSegment.getResponseHeaders().getFirst("X-Echo-Vin")).isEqualTo("none");
+        assertThat(zeroSegment.getResponseHeaders().getFirst("X-Echo-Identity-Source")).isEqualTo("CIAM");
+    }
+
+    @Test
+    @Order(27)
+    @DisplayName("能源路由回滚：后续迁移置 enabled=0 / row_valid=0 并发布后选路 404（CR-008）")
+    void energyRouteRollbackAfterDisableAndPublish() {
+        reseed();
+        publishAndWait();
+        assertThat(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", ""))
+                .exchange().expectBody(String.class).returnResult().getStatus().value()).isEqualTo(200);
+
+        jdbcTemplate.update("UPDATE sgw_route SET enabled = 0, row_valid = 0 WHERE route_code = ?",
+                "mobile-energy-v1");
+        publishAndWait();
+        assertError(client.get().uri("/api/mobile/energy/stations/nearby")
+                .header("Authorization", "Bearer " + token("MOBILE", "VIN1", ""))
+                .exchange(), 404, "SGW-404001");
+        assertThat(countRows("sgw_route")).as("回滚不得 DELETE 路由行").isEqualTo(27);
+    }
+
+    @Test
     @Order(0)
-    @DisplayName("V3+V4+V6+V7 种子迁移幂等：策略 8 行 / 路由 26 行，重复执行不新增、不覆盖本地修改")
+    @DisplayName("V3+V4+V6+V7+V8 种子迁移幂等：策略 8 行 / 路由 27 行，重复执行不新增、不覆盖本地修改")
     void seedMigrationIsIdempotent() {
         reseed();
         assertThat(countRows("sgw_auth_policy")).isEqualTo(8);
-        assertThat(countRows("sgw_route")).isEqualTo(26);
+        assertThat(countRows("sgw_route")).isEqualTo(27);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sgw_auth_policy "
                 + "WHERE credential_requirement = 'TOKEN'", Integer.class))
                 .as("V5 默认值及 V7 显式 TOKEN 必须使全部策略为仅令牌（向后兼容）").isEqualTo(8);
 
         reseed();
         assertThat(countRows("sgw_auth_policy")).isEqualTo(8);
-        assertThat(countRows("sgw_route")).isEqualTo(26);
+        assertThat(countRows("sgw_route")).isEqualTo(27);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM sgw_auth_policy "
                 + "WHERE credential_requirement = 'TOKEN'", Integer.class))
                 .as("V5 默认值及 V7 显式 TOKEN 必须使全部策略为仅令牌（向后兼容）").isEqualTo(8);
@@ -742,7 +900,7 @@ class SgwFoundationIT {
 
         CompiledSnapshot snapshot = snapshotManager.current();
         assertThat(snapshot).isNotNull();
-        assertThat(snapshot.getRoutes()).hasSize(26);
+        assertThat(snapshot.getRoutes()).hasSize(27);
         RouteMatcher matcher = new RouteMatcher();
         for (SgwAppPathCatalog.AppPrefix prefix : SgwAppPathCatalog.APP_IN_USE_PREFIXES) {
             String probe = probePath(prefix.prefix());
@@ -1292,7 +1450,8 @@ class SgwFoundationIT {
 
     private void reseed() {
         for (String script : List.of(migrationScript(SeedSql.ROUTE_FILE), migrationScript(SeedSql.V4_ROUTE_FILE),
-                migrationScript(SeedSql.V6_ROUTE_FILE), migrationScript(SeedSql.V7_ROUTE_FILE))) {
+                migrationScript(SeedSql.V6_ROUTE_FILE), migrationScript(SeedSql.V7_ROUTE_FILE),
+                migrationScript(SeedSql.V8_ROUTE_FILE))) {
             for (String statement : script.split(";")) {
                 if (statement.contains("INSERT INTO")) {
                     jdbcTemplate.execute(statement);
@@ -1529,6 +1688,17 @@ class SgwFoundationIT {
         }
     }
 
+    @AfterAll
+    static void dropTestDatabase() throws Exception {
+        try (java.sql.Connection connection = java.sql.DriverManager.getConnection(
+                "jdbc:mysql://" + InfrastructureCondition.MYSQL_HOST + ":" + InfrastructureCondition.MYSQL_PORT
+                        + "/?allowPublicKeyRetrieval=true&useSSL=false", "root",
+                "9jpHx:G9NBM@Wst");
+             java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("DROP DATABASE IF EXISTS db_sgw_it");
+        }
+    }
+
     private static void createDatabase() throws Exception {
         try (java.sql.Connection connection = java.sql.DriverManager.getConnection(
                 "jdbc:mysql://" + InfrastructureCondition.MYSQL_HOST + ":" + InfrastructureCondition.MYSQL_PORT
@@ -1553,6 +1723,12 @@ class SgwFoundationIT {
                     String clientType = request.requestHeaders().get("X-Client-Type", "none");
                     String identitySource = request.requestHeaders().get("X-Identity-Source", "none");
                     String appId = request.requestHeaders().get("X-App-Id", "none");
+                    String session = request.requestHeaders().get("X-Session-Id", "none");
+                    String username = request.requestHeaders().get("X-Username", "none");
+                    String internalClient = request.requestHeaders().get("X-Internal-Client", "none");
+                    String internalSignature = request.requestHeaders().get("X-Internal-Signature", "none");
+                    String permission = request.requestHeaders().get("X-Permission", "none");
+                    String role = request.requestHeaders().get("X-Role", "none");
                     response.header("X-Echo-User", user);
                     response.header("X-Echo-Vin", vin);
                     response.header("X-Echo-Scope", scope);
@@ -1562,6 +1738,12 @@ class SgwFoundationIT {
                     response.header("X-Echo-Identity-Source", identitySource);
                     response.header("X-Echo-App-Id", appId);
                     response.header("X-Echo-Path", path);
+                    response.header("X-Echo-Session", session);
+                    response.header("X-Echo-Username", username);
+                    response.header("X-Echo-Internal-Client", internalClient);
+                    response.header("X-Echo-Internal-Signature", internalSignature);
+                    response.header("X-Echo-Permission", permission);
+                    response.header("X-Echo-Role", role);
                     if (path.startsWith("/slow")) {
                         return response.sendString(Mono.delay(Duration.ofSeconds(2)).map(ignored -> "slow")).then();
                     }
