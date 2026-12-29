@@ -46,6 +46,7 @@ public final class AppPathScanner {
             IOS_ROOT + "Data/Http/API/CommunityAPI.swift",
             IOS_ROOT + "Data/Http/API/CrmAPI.swift",
             IOS_ROOT + "Data/Http/API/ExploreAPI.swift",
+            IOS_ROOT + "Data/Http/API/FeedbackAPI.swift",
             IOS_ROOT + "Data/Http/API/MallAPI.swift",
             IOS_ROOT + "Data/Http/API/MessageAPI.swift",
             IOS_ROOT + "Data/Http/API/OrderAPI.swift",

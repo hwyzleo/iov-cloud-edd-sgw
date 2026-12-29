@@ -115,7 +115,10 @@ class SgwAppPathCatalogTest {
                 "/api/mobile/points/v1",
                 "/api/mobile/vehicleBody/v1/resolve",
                 "/api/mobile/service/v1/pages/current",
-                "/api/mobile/energy/stations/nearby");
+                "/api/mobile/energy/v1/stations/nearby",
+                "/api/mobile/crm/v1/feedback",
+                "/api/mobile/crm/v1/feedback/images/uploads",
+                "/api/mobile/crm/v1/feedback/images");
         assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
                 .as("能源服务前缀必须登记且目标为 iov-es")
                 .anySatisfy(prefix -> {
@@ -333,6 +336,40 @@ class SgwAppPathCatalogTest {
                 .containsExactly("mobile-energy-v1");
         assertThat(matches(seeded, "/api/mobile/energyx/stations/nearby"))
                 .as("能源前缀必须按段边界匹配，不得扩面到 energyx")
+                .isEmpty();
+    }
+
+    @Test
+    @DisplayName("CR-009：反馈前缀已登记且零段/图片上传/详情均命中唯一路由 mobile-crm-feedback-v1")
+    void feedbackPrefixRegisteredAndMatched() {
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .filteredOn(prefix -> prefix.prefix().equals("/api/mobile/crm/v1/feedback/**"))
+                .singleElement()
+                .satisfies(prefix -> {
+                    assertThat(prefix.routeCode()).isEqualTo("mobile-crm-feedback-v1");
+                    assertThat(prefix.accessMode()).isEqualTo(AccessMode.AUTHENTICATED);
+                    assertThat(prefix.targetService()).isEqualTo("mkt-crm");
+                    assertThat(prefix.vehicleControl()).isFalse();
+                });
+        assertThat(SgwAppPathCatalog.FORCED_PREFIXES).contains("/api/mobile/crm/v1/feedback/**");
+        assertThat(PENDING_GATEWAY_PREFIXES).contains("/api/mobile/activity/v1/**",
+                "/api/mobile/crm/v1/test-drive/**");
+        SeedSql.SeedRoute seed = SeedSql.allRoutes().stream()
+                .filter(route -> route.routeCode().equals("mobile-crm-feedback-v1"))
+                .findFirst().orElseThrow(() -> new AssertionError("种子缺少路由 mobile-crm-feedback-v1"));
+        assertThat(seed.targetService()).isEqualTo("mkt-crm");
+        assertThat(seed.authPolicyCode()).isNotBlank();
+
+        List<CompiledRoute> seeded = seedRoutes();
+        assertThat(matches(seeded, "/api/mobile/crm/v1/feedback"))
+                .as("零段 /api/mobile/crm/v1/feedback 必须命中反馈路由")
+                .containsExactly("mobile-crm-feedback-v1");
+        assertThat(matches(seeded, "/api/mobile/crm/v1/feedback/images/uploads"))
+                .containsExactly("mobile-crm-feedback-v1");
+        assertThat(matches(seeded, "/api/mobile/crm/v1/feedback/FB202612290001"))
+                .containsExactly("mobile-crm-feedback-v1");
+        assertThat(matches(seeded, "/api/mobile/crm/v1/feedbackx/images/uploads"))
+                .as("反馈前缀必须按段边界匹配，不得扩面到 feedbackx")
                 .isEmpty();
     }
 

@@ -43,7 +43,9 @@ public final class SgwAppPathCatalog {
             "/api/mobile/mall/v1/recommend/products", "/api/mobile/mall/v1/channels",
             "/api/mobile/mall/v1/banners", "/api/mobile/mall/v1/topics/**",
             // 服务页移动路由（EDD-SGW-DSN-CR-007）：先登记网关路由与策略，iOS 调用点随后续 iOS CR 合入。
-            "/api/mobile/service/v1/**");
+            "/api/mobile/service/v1/**",
+            // 意见反馈移动路由（EDD-SGW-DSN-CR-009）：先登记网关路由，iOS FeedbackAPI.swift 同批纳入扫描清单。
+            "/api/mobile/crm/v1/feedback/**");
 
     /**
      * App 在用前缀（A1–A6 为 V3 基线；A7–A13 为终审 B-2 补登）
@@ -86,7 +88,10 @@ public final class SgwAppPathCatalog {
                     false),
             // ---- CR-008 能源服务（AUTHENTICATED + MOBILE，复用 sgw-mobile-user）----
             new AppPrefix("/api/mobile/energy/**", "mobile-energy-v1", AccessMode.AUTHENTICATED, "iov-es",
-                    false));
+                    false),
+            // ---- CR-009 意见反馈（AUTHENTICATED + MOBILE，复用 sgw-mobile-user）----
+            new AppPrefix("/api/mobile/crm/v1/feedback/**", "mobile-crm-feedback-v1",
+                    AccessMode.AUTHENTICATED, "mkt-crm", false));
 
     /**
      * 可选认证（EDD-SGW-DSN-CR-006 INV-1）禁用的车控/敏感前缀。
