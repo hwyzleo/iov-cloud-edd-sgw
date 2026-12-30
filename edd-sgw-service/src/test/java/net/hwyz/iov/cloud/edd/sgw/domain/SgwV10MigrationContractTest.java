@@ -111,7 +111,7 @@ class SgwV10MigrationContractTest {
     }
 
     @Test
-    @DisplayName("V10 与 App 路径清单同源：售后服务网点前缀已登记、AUTHENTICATED、目标 afs-asc、FORCED")
+    @DisplayName("V10 与 App 路径清单同源：售后服务网点前缀已登记、AUTHENTICATED、目标 afs-asc、无 FORCED 豁免")
     void catalogCoversServiceNetworkPrefix() {
         SgwAppPathCatalog.AppPrefix prefix = SgwAppPathCatalog.APP_IN_USE_PREFIXES.stream()
                 .filter(item -> item.prefix().equals("/api/mobile/service-network/**"))
@@ -121,7 +121,7 @@ class SgwV10MigrationContractTest {
         assertThat(prefix.accessMode()).isEqualTo(AccessMode.AUTHENTICATED);
         assertThat(prefix.targetService()).isEqualTo("afs-asc");
         assertThat(prefix.vehicleControl()).isFalse();
-        assertThat(SgwAppPathCatalog.FORCED_PREFIXES).contains("/api/mobile/service-network/**");
+        assertThat(SgwAppPathCatalog.FORCED_PREFIXES).doesNotContain("/api/mobile/service-network/**");
         assertThat(SgwAppPathCatalog.optionalAllowed("/api/mobile/service-network/**"))
                 .as("售后服务网点路由为 AUTHENTICATED，OPTIONAL 禁用清单不变")
                 .isTrue();

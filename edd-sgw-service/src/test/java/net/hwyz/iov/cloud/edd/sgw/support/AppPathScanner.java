@@ -42,6 +42,7 @@ public final class AppPathScanner {
      */
     public static final List<String> IOS_SOURCES = List.of(
             IOS_ROOT + "Data/Http/API/AccountProfileAPI.swift",
+            IOS_ROOT + "Data/Http/API/AfterSalesAPI.swift",
             IOS_ROOT + "Data/Http/API/AuthAPI.swift",
             IOS_ROOT + "Data/Http/API/CommunityAPI.swift",
             IOS_ROOT + "Data/Http/API/CrmAPI.swift",
@@ -82,6 +83,10 @@ public final class AppPathScanner {
     /** 常量定义：static let uploadPath = "…" */
     private static final Pattern CONSTANT_DEFINITION = Pattern.compile(
             "(?:static\\s+)?let\\s+%s\\s*=\\s*\"(/[^\"]*)\"");
+
+    /** 常类别名定义：static let serviceNetworkBasePath = basePath */
+    private static final Pattern CONSTANT_ALIAS_DEFINITION = Pattern.compile(
+            "(?:static\\s+)?let\\s+%s\\s*=\\s*([A-Za-z_]\\w*)\\s*(?:\\r?\\n|$)");
 
     /** 函数定义（用于解析 completePath(uploadId:) 这类封装） */
     private static final Pattern FUNCTION_DEFINITION = Pattern.compile("(?:static\\s+)?func\\s+%s\\s*\\(");
@@ -293,9 +298,24 @@ public final class AppPathScanner {
     }
 
     private static String resolveConstant(String content, String name) {
+        return resolveConstant(content, name, 0);
+    }
+
+    private static String resolveConstant(String content, String name, int depth) {
+        if (depth > 8) {
+            return null;
+        }
         Matcher constant = Pattern.compile(String.format(CONSTANT_DEFINITION.pattern(), Pattern.quote(name)))
                 .matcher(content);
-        return constant.find() ? constant.group(1) : null;
+        if (constant.find()) {
+            return constant.group(1);
+        }
+        Matcher alias = Pattern.compile(String.format(CONSTANT_ALIAS_DEFINITION.pattern(), Pattern.quote(name)))
+                .matcher(content);
+        if (alias.find()) {
+            return resolveConstant(content, alias.group(1), depth + 1);
+        }
+        return null;
     }
 
     /**

@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -118,7 +120,9 @@ class SgwAppPathCatalogTest {
                 "/api/mobile/energy/v1/stations/nearby",
                 "/api/mobile/crm/v1/feedback",
                 "/api/mobile/crm/v1/feedback/images/uploads",
-                "/api/mobile/crm/v1/feedback/images");
+                "/api/mobile/crm/v1/feedback/images",
+                "/api/mobile/service-network/v1/list",
+                "/api/mobile/service-network/v1");
         assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
                 .as("能源服务前缀必须登记且目标为 iov-es")
                 .anySatisfy(prefix -> {
@@ -386,8 +390,8 @@ class SgwAppPathCatalogTest {
                     assertThat(prefix.vehicleControl()).isFalse();
                 });
         assertThat(SgwAppPathCatalog.FORCED_PREFIXES)
-                .as("iOS AfterSalesAPI.swift 尚未合入，售后网点前缀必须由 FORCED_PREFIXES 豁免调用点门禁")
-                .contains("/api/mobile/service-network/**");
+                .as("iOS AfterSalesAPI.swift 已合入，售后网点前缀应凭真实调用点通过门禁，不再保留 FORCED 豁免")
+                .doesNotContain("/api/mobile/service-network/**");
         SeedSql.SeedRoute seed = SeedSql.allRoutes().stream()
                 .filter(route -> route.routeCode().equals("mobile-service-network-v1"))
                 .findFirst().orElseThrow(() -> new AssertionError("种子缺少路由 mobile-service-network-v1"));
@@ -410,6 +414,24 @@ class SgwAppPathCatalogTest {
         assertThat(matches(seeded, "/api/mobile/energy/v1/stations/nearby"))
                 .as("其他前缀不得误命中售后网点路由")
                 .containsExactly("mobile-energy-v1");
+    }
+
+    @Test
+    @DisplayName("CR-010：AfterSalesAPI.swift 已纳入扫描源，list 与详情路径均解析并被售后网点前缀覆盖")
+    void afterSalesPathsScannedAndCoveredByCatalog() throws IOException {
+        assertThat(AppPathScanner.IOS_SOURCES).contains("mp/ios/iov-mp-ios-app/iov/iov/Data/Http/API/AfterSalesAPI.swift");
+        Path source = AppPathScanner.locate("mp/ios/iov-mp-ios-app/iov/iov/Data/Http/API/AfterSalesAPI.swift");
+        Set<String> scanned = AppPathScanner.scanFiles(List.of(source));
+        assertThat(scanned)
+                .as("AfterSalesAPI.swift 必须解析出附近列表与详情路径")
+                .contains("/api/mobile/service-network/v1/list", "/api/mobile/service-network/v1");
+        assertThat(AppPathScanner.unresolvedPathReferences(Files.readString(source, StandardCharsets.UTF_8)))
+                .as("AfterSalesAPI.swift 不得存在未解析的路径常量")
+                .isEmpty();
+        assertThat(AppPathScanner.uncovered(scanned, SgwAppPathCatalog.APP_IN_USE_PREFIXES))
+                .as("AfterSalesAPI.swift 的全部路径必须被清单覆盖")
+                .isEmpty();
+        assertThat(scanned).contains("/api/mobile/service-network/v1/list");
     }
 
     @Test
