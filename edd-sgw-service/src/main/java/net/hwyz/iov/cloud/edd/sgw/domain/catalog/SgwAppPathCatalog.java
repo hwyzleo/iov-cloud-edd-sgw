@@ -94,7 +94,10 @@ public final class SgwAppPathCatalog {
                     AccessMode.AUTHENTICATED, "mkt-crm", false),
             // ---- CR-010 售后服务网点（AUTHENTICATED + MOBILE，复用 sgw-mobile-user）----
             new AppPrefix("/api/mobile/service-network/**", "mobile-service-network-v1",
-                    AccessMode.AUTHENTICATED, "afs-asc", false));
+                    AccessMode.AUTHENTICATED, "afs-asc", false),
+            // ---- CR-011 App 版本检查（ANONYMOUS 只读，复用 sgw-anon-mobile-content）----
+            new AppPrefix("/api/mobile/app/version/v1/**", "mobile-app-version-v1",
+                    AccessMode.ANONYMOUS, "mkt-cms", false));
 
     /**
      * 可选认证（EDD-SGW-DSN-CR-006 INV-1）禁用的车控/敏感前缀。

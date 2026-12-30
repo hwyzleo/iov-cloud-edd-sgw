@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *     <li>V9 仅 1 条幂等路由 INSERT，无策略 INSERT、无 DDL/UPDATE/DELETE；</li>
  *     <li>路由 {@code mobile-crm-feedback-v1} 的字段逐一对齐 DSN-CR-009 §2 精确契约；</li>
- *     <li>复用既有策略 {@code sgw-mobile-user}，全量种子为 8 策略 / 29 路由（含 V10）且引用闭合；</li>
+ *     <li>复用既有策略 {@code sgw-mobile-user}，全量种子为 8 策略 / 30 路由（含 V10/V11）且引用闭合；</li>
  *     <li>反馈前缀已同步到 {@link SgwAppPathCatalog}，零段与子路径均命中唯一路由。</li>
  * </ul>
  * 真实 MySQL V1..V9 迁移、V9 重放幂等、草稿不自动发布与回滚置 enabled=0/row_valid=0
@@ -86,10 +86,10 @@ class SgwV9MigrationContractTest {
     }
 
     @Test
-    @DisplayName("V9 复用既有策略：不自增策略，全量种子 8 策略 / 29 路由且引用闭合")
+    @DisplayName("V9 复用既有策略：不自增策略，全量种子 8 策略 / 30 路由且引用闭合")
     void v9ReusesExistingPolicyAndSeedClosure() {
         assertThat(SeedSql.allPolicies()).hasSize(8);
-        assertThat(SeedSql.allRoutes()).hasSize(29);
+        assertThat(SeedSql.allRoutes()).hasSize(30);
         assertThat(SeedSql.routesV9().stream().map(SeedSql.SeedRoute::routeCode).toList())
                 .containsExactly("mobile-crm-feedback-v1");
 

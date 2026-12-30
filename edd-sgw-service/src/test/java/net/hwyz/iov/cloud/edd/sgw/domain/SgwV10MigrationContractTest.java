@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *     <li>V10 仅 1 条幂等路由 INSERT，无策略 INSERT、无 DDL/UPDATE/DELETE；</li>
  *     <li>路由 {@code mobile-service-network-v1} 的字段逐一对齐 DSN-CR-010 §17.2 精确契约；</li>
- *     <li>复用既有策略 {@code sgw-mobile-user}，全量种子为 8 策略 / 29 路由且引用闭合；</li>
+ *     <li>复用既有策略 {@code sgw-mobile-user}，全量种子为 8 策略 / 30 路由（含 V11）且引用闭合；</li>
  *     <li>售后服务网点前缀已同步到 {@link SgwAppPathCatalog}，list 与详情路径均命中唯一路由。</li>
  * </ul>
  * 真实 MySQL V1..V10 迁移、V10 重放幂等、草稿不自动发布与回滚置 enabled=0/row_valid=0
@@ -86,10 +86,10 @@ class SgwV10MigrationContractTest {
     }
 
     @Test
-    @DisplayName("V10 复用既有策略：不自增策略，全量种子 8 策略 / 29 路由且引用闭合")
+    @DisplayName("V10 复用既有策略：不自增策略，全量种子 8 策略 / 30 路由且引用闭合")
     void v10ReusesExistingPolicyAndSeedClosure() {
         assertThat(SeedSql.allPolicies()).hasSize(8);
-        assertThat(SeedSql.allRoutes()).hasSize(29);
+        assertThat(SeedSql.allRoutes()).hasSize(30);
         assertThat(SeedSql.routesV10().stream().map(SeedSql.SeedRoute::routeCode).toList())
                 .containsExactly("mobile-service-network-v1");
 

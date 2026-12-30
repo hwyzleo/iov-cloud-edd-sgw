@@ -417,6 +417,54 @@ class SgwAppPathCatalogTest {
     }
 
     @Test
+    @DisplayName("CR-011：App 版本检查前缀已登记且 /check 与子路径均命中唯一路由 mobile-app-version-v1")
+    void appVersionPrefixRegisteredAndMatched() {
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .filteredOn(prefix -> prefix.prefix().equals("/api/mobile/app/version/v1/**"))
+                .singleElement()
+                .satisfies(prefix -> {
+                    assertThat(prefix.routeCode()).isEqualTo("mobile-app-version-v1");
+                    assertThat(prefix.accessMode()).isEqualTo(AccessMode.ANONYMOUS);
+                    assertThat(prefix.targetService()).isEqualTo("mkt-cms");
+                    assertThat(prefix.vehicleControl()).isFalse();
+                });
+        assertThat(SgwAppPathCatalog.FORCED_PREFIXES)
+                .as("iOS AppVersionAPI.swift 与 SGW 同批落地，版本检查前缀不得保留 FORCED 临时豁免")
+                .doesNotContain("/api/mobile/app/version/v1/**");
+        assertThat(SgwAppPathCatalog.optionalAllowed("/api/mobile/app/version/v1/**"))
+                .as("匿名版本检查路由不使用 OPTIONAL，且不在可选认证禁用清单内")
+                .isTrue();
+        SeedSql.SeedRoute seed = SeedSql.allRoutes().stream()
+                .filter(route -> route.routeCode().equals("mobile-app-version-v1"))
+                .findFirst().orElseThrow(() -> new AssertionError("种子缺少路由 mobile-app-version-v1"));
+        assertThat(seed.targetService()).isEqualTo("mkt-cms");
+        assertThat(seed.authPolicyCode()).isEqualTo("sgw-anon-mobile-content");
+        assertThat(seed.paths()).containsExactly("/api/mobile/app/version/v1/**");
+
+        List<CompiledRoute> seeded = seedRoutes();
+        assertThat(matches(seeded, "/api/mobile/app/version/v1/check"))
+                .as("/api/mobile/app/version/v1/check 必须命中版本检查路由")
+                .containsExactly("mobile-app-version-v1");
+        assertThat(matches(seeded, "/api/mobile/app/version/v1/check/"))
+                .containsExactly("mobile-app-version-v1");
+        assertThat(matches(seeded, "/api/mobile/app/version/v1/anything"))
+                .containsExactly("mobile-app-version-v1");
+        assertThat(matches(seeded, "/api/mobile/app/version/v1x"))
+                .as("版本检查前缀必须按段边界匹配，不得扩面到 v1x")
+                .isEmpty();
+        assertThat(matches(seeded, "/api/mobile/service/v1/pages/current"))
+                .as("既有服务页路由不得与版本检查路由串扰")
+                .containsExactly("mobile-service-v1");
+        assertThat(matches(seeded, "/api/mobile/explore/v1/channels"))
+                .as("既有探索路由不得与版本检查路由串扰")
+                .containsExactly("mobile-explore-v1");
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .extracting(SgwAppPathCatalog.AppPrefix::prefix)
+                .as("管理面 /api/mpt/** 不属于 SGW 数据面目录")
+                .noneMatch(prefix -> prefix.startsWith("/api/mpt"));
+    }
+
+    @Test
     @DisplayName("CR-010：AfterSalesAPI.swift 已纳入扫描源，list 与详情路径均解析并被售后网点前缀覆盖")
     void afterSalesPathsScannedAndCoveredByCatalog() throws IOException {
         assertThat(AppPathScanner.IOS_SOURCES).contains("mp/ios/iov-mp-ios-app/iov/iov/Data/Http/API/AfterSalesAPI.swift");
