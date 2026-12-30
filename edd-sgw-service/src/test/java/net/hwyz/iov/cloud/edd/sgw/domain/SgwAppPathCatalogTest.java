@@ -374,6 +374,45 @@ class SgwAppPathCatalogTest {
     }
 
     @Test
+    @DisplayName("CR-010：售后服务网点前缀已登记且 list/详情路径均命中唯一路由 mobile-service-network-v1")
+    void serviceNetworkPrefixRegisteredAndMatched() {
+        assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
+                .filteredOn(prefix -> prefix.prefix().equals("/api/mobile/service-network/**"))
+                .singleElement()
+                .satisfies(prefix -> {
+                    assertThat(prefix.routeCode()).isEqualTo("mobile-service-network-v1");
+                    assertThat(prefix.accessMode()).isEqualTo(AccessMode.AUTHENTICATED);
+                    assertThat(prefix.targetService()).isEqualTo("afs-asc");
+                    assertThat(prefix.vehicleControl()).isFalse();
+                });
+        assertThat(SgwAppPathCatalog.FORCED_PREFIXES)
+                .as("iOS AfterSalesAPI.swift 尚未合入，售后网点前缀必须由 FORCED_PREFIXES 豁免调用点门禁")
+                .contains("/api/mobile/service-network/**");
+        SeedSql.SeedRoute seed = SeedSql.allRoutes().stream()
+                .filter(route -> route.routeCode().equals("mobile-service-network-v1"))
+                .findFirst().orElseThrow(() -> new AssertionError("种子缺少路由 mobile-service-network-v1"));
+        assertThat(seed.targetService()).isEqualTo("afs-asc");
+        assertThat(seed.authPolicyCode()).isNotBlank();
+        assertThat(seed.paths()).containsExactly("/api/mobile/service-network/**");
+
+        List<CompiledRoute> seeded = seedRoutes();
+        assertThat(matches(seeded, "/api/mobile/service-network/v1/list"))
+                .as("附近网点列表路径必须命中售后服务网点路由")
+                .containsExactly("mobile-service-network-v1");
+        assertThat(matches(seeded, "/api/mobile/service-network/v1/SHAS01"))
+                .as("网点详情路径必须命中售后服务网点路由")
+                .containsExactly("mobile-service-network-v1");
+        assertThat(matches(seeded, "/api/mobile/service-network/v1/list/extra"))
+                .containsExactly("mobile-service-network-v1");
+        assertThat(matches(seeded, "/api/mobile/service-networkx/v1/list"))
+                .as("服务网点前缀必须按段边界匹配，不得扩面到 service-networkx")
+                .isEmpty();
+        assertThat(matches(seeded, "/api/mobile/energy/v1/stations/nearby"))
+                .as("其他前缀不得误命中售后网点路由")
+                .containsExactly("mobile-energy-v1");
+    }
+
+    @Test
     @DisplayName("反向门禁：清单中每个前缀都能在种子中命中期望路由编码")
     void declaredPrefixesAreReachable() {
         List<CompiledRoute> seeded = seedRoutes();

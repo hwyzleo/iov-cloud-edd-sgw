@@ -28,10 +28,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * V3 + V4 真实库迁移集成测试（EDD-SGW-DSN-CR-003 终审修复 B-2 / B-3）。
  * <p>
- * 在本地 MySQL 上真实执行 {@code V1}–{@code V9} Flyway 迁移并断言：
+ * 在本地 MySQL 上真实执行 {@code V1}–{@code V10} Flyway 迁移并断言：
  * <ul>
- *     <li>V3 基线 + V4 补登 + V6 业务域 + V7 服务页 + V8 能源路由 + V9 意见反馈路由全部落库（8 策略 / 28 路由）；</li>
- *     <li>V4/V6/V7/V8/V9 可幂等重跑（重复执行脚本不再产生任何新行）；</li>
+ *     <li>V3 基线 + V4 补登 + V6 业务域 + V7 服务页 + V8 能源路由 + V9 意见反馈路由 + V10 售后网点路由全部落库（8 策略 / 29 路由）；</li>
+ *     <li>V4/V6/V7/V8/V9/V10 可幂等重跑（重复执行脚本不再产生任何新行）；</li>
  *     <li>车控路由在库中为 AUTHENTICATED + MOBILE + scope/权限点，显式断言不是 ANONYMOUS；</li>
  *     <li>存量空策略路由按路径前缀被回填，运营已显式配置的行不被覆盖；</li>
  *     <li>迁移只写草稿不自动发布；回滚可置 enabled=0 / row_valid=0 而不删除行。</li>
@@ -71,7 +71,7 @@ class SgwRouteMigrationIT {
                 .baselineVersion("1")
                 .validateOnMigrate(true)
                 .load();
-        assertThat(flyway.migrate().migrationsExecuted).as("V1..V9 应全部执行").isEqualTo(9);
+        assertThat(flyway.migrate().migrationsExecuted).as("V1..V10 应全部执行").isEqualTo(10);
     }
 
     @Test
@@ -80,7 +80,7 @@ class SgwRouteMigrationIT {
     void seedsApplied() throws SQLException {
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V3 5 + V4 1 + V6 1 + V7 1 策略").isEqualTo(8);
         assertThat(count("SELECT COUNT(*) FROM sgw_route"))
-                .as("V3 10 + V4 7 + V6 8 + V7 1 + V8 1 + V9 1 路由").isEqualTo(28);
+                .as("V3 10 + V4 7 + V6 8 + V7 1 + V8 1 + V9 1 + V10 1 路由").isEqualTo(29);
         assertThat(count("SELECT COUNT(*) FROM sgw_config_version"))
                 .as("迁移只写草稿，不得自动发布配置版本").isZero();
         assertThat(count("SELECT COUNT(*) FROM sgw_publication"))
@@ -109,6 +109,11 @@ class SgwRouteMigrationIT {
                 + "AND target_type = 'SERVICE' AND target_value = 'mkt-crm' "
                 + "AND auth_policy_code = 'sgw-mobile-user' AND priority = 272"))
                 .as("V9 意见反馈路由必须指向 SERVICE / mkt-crm 并复用 sgw-mobile-user（priority 272）")
+                .isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE route_code = 'mobile-service-network-v1' "
+                + "AND target_type = 'SERVICE' AND target_value = 'afs-asc' "
+                + "AND auth_policy_code = 'sgw-mobile-user' AND priority = 273"))
+                .as("V10 售后服务网点路由必须指向 SERVICE / afs-asc 并复用 sgw-mobile-user（priority 273）")
                 .isEqualTo(1);
         assertThat(count("SELECT COUNT(*) FROM sgw_route r JOIN sgw_auth_policy p ON p.policy_code = r.auth_policy_code "
                 + "WHERE p.access_mode = 'ANONYMOUS' AND r.route_code LIKE 'mobile-vehicle-%'"))
@@ -294,7 +299,7 @@ class SgwRouteMigrationIT {
         assertThat(route.get("enabled")).isEqualTo("0");
         assertThat(route.get("row_valid")).isEqualTo("0");
         assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("回滚禁止 DELETE，总行数不变")
-                .isEqualTo(routesBefore).isEqualTo(31);
+                .isEqualTo(routesBefore).isEqualTo(32);
         assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE row_valid = 1 AND enabled = 1"))
                 .as("回滚后仅有效启用路由数减少 1").isEqualTo(routesBefore - 1);
     }
@@ -344,7 +349,7 @@ class SgwRouteMigrationIT {
         assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V9 不新增策略，重跑不得多行")
                 .isEqualTo(policies).isEqualTo(8);
         assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V9 重跑两次不得产生重复行")
-                .isEqualTo(routes).isEqualTo(31);
+                .isEqualTo(routes).isEqualTo(32);
         assertThat(count("SELECT COUNT(*) FROM (SELECT route_code FROM sgw_route "
                 + "GROUP BY route_code HAVING COUNT(*) > 1) t")).as("路由编码唯一").isZero();
 
@@ -367,7 +372,138 @@ class SgwRouteMigrationIT {
         assertThat(route.get("enabled")).isEqualTo("0");
         assertThat(route.get("row_valid")).isEqualTo("0");
         assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("回滚禁止 DELETE，总行数不变")
-                .isEqualTo(routesBefore).isEqualTo(31);
+                .isEqualTo(routesBefore).isEqualTo(32);
+    }
+
+    @Test
+    @Order(11)
+    @DisplayName("V10 售后服务网点路由精确契约落库，且可幂等重跑、不覆盖管理员修改")
+    void v10ServiceNetworkRouteContractAndIdempotency() throws SQLException {
+        Map<String, String> route = queryOne("SELECT route_name, description, priority, enabled, match_json, "
+                + "target_type, target_value, client_types, transform_json, auth_policy_code, traffic_policy_code, "
+                + "canary_policy_code, row_version, row_valid, create_by FROM sgw_route "
+                + "WHERE route_code = 'mobile-service-network-v1'");
+        assertThat(route).isNotEmpty();
+        assertThat(route.get("route_name")).isEqualTo("手机售后服务网点");
+        assertThat(route.get("description")).contains("/api/mobile/service-network/**").contains("afs-asc")
+                .contains("sgw-mobile-user");
+        assertThat(route.get("priority")).isEqualTo("273");
+        assertThat(route.get("enabled")).isEqualTo("1");
+        assertThat(Json.tree(route.get("match_json")).get("paths").toString())
+                .isEqualTo("[\"/api/mobile/service-network/**\"]");
+        for (String emptyField : List.of("methods", "hosts", "headers", "queryParams", "clientTypes")) {
+            assertThat(Json.tree(route.get("match_json")).get(emptyField).size())
+                    .as("match_json.%s 必须为空数组", emptyField).isZero();
+        }
+        assertThat(route.get("target_type")).isEqualTo("SERVICE");
+        assertThat(route.get("target_value")).isEqualTo("afs-asc");
+        assertThat(route.get("client_types")).isEqualTo("MOBILE");
+        assertThat(route.get("transform_json")).isNull();
+        assertThat(route.get("auth_policy_code")).isEqualTo("sgw-mobile-user");
+        assertThat(route.get("traffic_policy_code")).isNull();
+        assertThat(route.get("canary_policy_code")).isNull();
+        assertThat(route.get("row_version")).isEqualTo("1");
+        assertThat(route.get("row_valid")).isEqualTo("1");
+        assertThat(route.get("create_by")).isEqualTo("flyway");
+
+        Map<String, String> policy = queryOne("SELECT access_mode, allowed_client_types, credential_requirement "
+                + "FROM sgw_auth_policy WHERE policy_code = 'sgw-mobile-user'");
+        assertThat(policy).isNotEmpty();
+        assertThat(policy.get("access_mode")).isEqualTo("AUTHENTICATED");
+        assertThat(policy.get("allowed_client_types")).isEqualTo("MOBILE");
+        assertThat(policy.get("credential_requirement")).isEqualTo("TOKEN");
+
+        long policies = count("SELECT COUNT(*) FROM sgw_auth_policy");
+        long routes = count("SELECT COUNT(*) FROM sgw_route");
+        rerunV10();
+        rerunV10();
+        assertThat(count("SELECT COUNT(*) FROM sgw_auth_policy")).as("V10 不新增策略，重跑不得多行")
+                .isEqualTo(policies).isEqualTo(8);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("V10 重跑两次不得产生重复行")
+                .isEqualTo(routes).isEqualTo(32);
+        assertThat(count("SELECT COUNT(*) FROM (SELECT route_code FROM sgw_route "
+                + "GROUP BY route_code HAVING COUNT(*) > 1) t")).as("路由编码唯一").isZero();
+
+        execute("UPDATE sgw_route SET route_name = '管理员改名' WHERE route_code = 'mobile-service-network-v1'");
+        rerunV10();
+        assertThat(text("SELECT route_name FROM sgw_route WHERE route_code = 'mobile-service-network-v1'"))
+                .as("重跑 V10 不得覆盖管理员修改")
+                .isEqualTo("管理员改名");
+    }
+
+    @Test
+    @Order(12)
+    @DisplayName("V10 回滚口径：后续迁移置 enabled=0 / row_valid=0，禁止 DELETE，路由数仍 29")
+    void v10RollbackDisablesWithoutDelete() throws SQLException {
+        long routesBefore = count("SELECT COUNT(*) FROM sgw_route");
+        execute("UPDATE sgw_route SET enabled = 0, row_valid = 0 WHERE route_code = 'mobile-service-network-v1'");
+        Map<String, String> route = queryOne("SELECT enabled, row_valid FROM sgw_route "
+                + "WHERE route_code = 'mobile-service-network-v1'");
+        assertThat(route).isNotEmpty();
+        assertThat(route.get("enabled")).isEqualTo("0");
+        assertThat(route.get("row_valid")).isEqualTo("0");
+        assertThat(count("SELECT COUNT(*) FROM sgw_route")).as("回滚禁止 DELETE，总行数不变")
+                .isEqualTo(routesBefore).isEqualTo(32);
+        assertThat(count("SELECT COUNT(*) FROM sgw_route WHERE create_by = 'flyway'"))
+                .as("种子路由数仍为 29").isEqualTo(29);
+    }
+
+    @Test
+    @Order(13)
+    @DisplayName("从 V9 升级到 V10：仅增量执行 V10，路由 29 行且售后网点路由落库")
+    void upgradeFromV9AppliesV10() throws SQLException {
+        String upgradeDb = "db_sgw_v9_upgrade_it";
+        try (Connection connection = DriverManager.getConnection(serverUrl(), USERNAME, PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP DATABASE IF EXISTS " + upgradeDb);
+            statement.execute("CREATE DATABASE " + upgradeDb
+                    + " DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
+        }
+        try {
+            String upgradeUrl = "jdbc:mysql://" + InfrastructureCondition.MYSQL_HOST + ":"
+                    + InfrastructureCondition.MYSQL_PORT + "/" + upgradeDb + "?useUnicode=true"
+                    + "&characterEncoding=utf8&allowMultiQueries=true&allowPublicKeyRetrieval=true&useSSL=false"
+                    + "&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true";
+            Flyway.configure()
+                    .dataSource(upgradeUrl, USERNAME, PASSWORD)
+                    .locations("classpath:db/migration")
+                    .baselineOnMigrate(true)
+                    .baselineVersion("1")
+                    .validateOnMigrate(true)
+                    .target("9")
+                    .load()
+                    .migrate();
+            Flyway latest = Flyway.configure()
+                    .dataSource(upgradeUrl, USERNAME, PASSWORD)
+                    .locations("classpath:db/migration")
+                    .baselineOnMigrate(true)
+                    .baselineVersion("1")
+                    .validateOnMigrate(true)
+                    .load();
+            assertThat(latest.migrate().migrationsExecuted).as("从 V9 升级仅执行 V10 增量迁移").isEqualTo(1);
+            assertThat(latest.info().current().getVersion().getVersion()).isEqualTo("10");
+            long routes = 0;
+            try (Connection connection = DriverManager.getConnection(upgradeUrl, USERNAME, PASSWORD);
+                 Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery(
+                         "SELECT COUNT(*) FROM sgw_route WHERE create_by = 'flyway'")) {
+                assertThat(resultSet.next()).isTrue();
+                routes = resultSet.getLong(1);
+            }
+            assertThat(routes).as("升级后种子路由为 29 行").isEqualTo(29);
+            try (Connection connection = DriverManager.getConnection(upgradeUrl, USERNAME, PASSWORD);
+                 Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery(
+                         "SELECT COUNT(*) FROM sgw_route WHERE route_code = 'mobile-service-network-v1'")) {
+                assertThat(resultSet.next()).isTrue();
+                assertThat(resultSet.getLong(1)).isEqualTo(1);
+            }
+        } finally {
+            try (Connection connection = DriverManager.getConnection(serverUrl(), USERNAME, PASSWORD);
+                 Statement statement = connection.createStatement()) {
+                statement.execute("DROP DATABASE IF EXISTS " + upgradeDb);
+            }
+        }
     }
 
     @AfterAll
@@ -389,6 +525,13 @@ class SgwRouteMigrationIT {
         try (Connection connection = DriverManager.getConnection(url(), USERNAME, PASSWORD);
              Statement statement = connection.createStatement()) {
             statement.execute(SeedSql.loadV9());
+        }
+    }
+
+    private void rerunV10() throws SQLException {
+        try (Connection connection = DriverManager.getConnection(url(), USERNAME, PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute(SeedSql.loadV10());
         }
     }
 

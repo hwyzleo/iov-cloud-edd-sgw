@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *     <li>V8 仅 1 条幂等路由 INSERT，无策略 INSERT、无 DDL/UPDATE/DELETE；</li>
  *     <li>路由 {@code mobile-energy-v1} 的字段逐一对齐 §15.2 精确契约；</li>
- *     <li>复用既有策略 {@code sgw-mobile-user}，全量种子仍为 8 策略 / 28 路由（含 V9）且引用闭合；</li>
+ *     <li>复用既有策略 {@code sgw-mobile-user}，全量种子仍为 8 策略 / 29 路由（含 V9/V10）且引用闭合；</li>
  *     <li>能源前缀已同步到 {@link SgwAppPathCatalog}，零段与子路径均命中唯一路由。</li>
  * </ul>
  *
@@ -83,10 +83,10 @@ class SgwV8MigrationContractTest {
     }
 
     @Test
-    @DisplayName("V8 复用既有策略：不自增策略，全量种子 8 策略 / 28 路由且引用闭合")
+    @DisplayName("V8 复用既有策略：不自增策略，全量种子 8 策略 / 29 路由且引用闭合")
     void v8ReusesExistingPolicyAndSeedClosure() {
         assertThat(SeedSql.allPolicies()).hasSize(8);
-        assertThat(SeedSql.allRoutes()).hasSize(28);
+        assertThat(SeedSql.allRoutes()).hasSize(29);
         assertThat(SeedSql.routesV8().stream().map(SeedSql.SeedRoute::routeCode).toList())
                 .containsExactly("mobile-energy-v1");
 

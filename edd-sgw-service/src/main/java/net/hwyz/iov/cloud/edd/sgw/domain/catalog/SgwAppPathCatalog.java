@@ -45,7 +45,10 @@ public final class SgwAppPathCatalog {
             // 服务页移动路由（EDD-SGW-DSN-CR-007）：先登记网关路由与策略，iOS 调用点随后续 iOS CR 合入。
             "/api/mobile/service/v1/**",
             // 意见反馈移动路由（EDD-SGW-DSN-CR-009）：先登记网关路由，iOS FeedbackAPI.swift 同批纳入扫描清单。
-            "/api/mobile/crm/v1/feedback/**");
+            "/api/mobile/crm/v1/feedback/**",
+            // 售后服务网点移动路由（EDD-SGW-DSN-CR-010）：先登记网关路由，iOS AfterSalesAPI.swift 尚未合入，
+            // 暂列 FORCED 豁免调用点门禁；iOS 落地后由同一集成批次纳入扫描源。
+            "/api/mobile/service-network/**");
 
     /**
      * App 在用前缀（A1–A6 为 V3 基线；A7–A13 为终审 B-2 补登）
@@ -91,7 +94,10 @@ public final class SgwAppPathCatalog {
                     false),
             // ---- CR-009 意见反馈（AUTHENTICATED + MOBILE，复用 sgw-mobile-user）----
             new AppPrefix("/api/mobile/crm/v1/feedback/**", "mobile-crm-feedback-v1",
-                    AccessMode.AUTHENTICATED, "mkt-crm", false));
+                    AccessMode.AUTHENTICATED, "mkt-crm", false),
+            // ---- CR-010 售后服务网点（AUTHENTICATED + MOBILE，复用 sgw-mobile-user）----
+            new AppPrefix("/api/mobile/service-network/**", "mobile-service-network-v1",
+                    AccessMode.AUTHENTICATED, "afs-asc", false));
 
     /**
      * 可选认证（EDD-SGW-DSN-CR-006 INV-1）禁用的车控/敏感前缀。

@@ -53,10 +53,10 @@ class SgwSeedMigrationTest {
     }
 
     @Test
-    @DisplayName("全量种子闭合：V3+V4+V6+V7+V8+V9 策略 8 行 / 路由 28 行，引用不悬空")
+    @DisplayName("全量种子闭合：V3+V4+V6+V7+V8+V9+V10 策略 8 行 / 路由 29 行，引用不悬空")
     void allSeedReferencesClosed() {
         assertThat(SeedSql.allPolicies()).hasSize(8);
-        assertThat(SeedSql.allRoutes()).hasSize(28);
+        assertThat(SeedSql.allRoutes()).hasSize(29);
         Set<String> policies = SeedSql.allPolicies().stream().map(SeedSql.SeedPolicy::policyCode)
                 .collect(Collectors.toSet());
         Set<String> referenced = SeedSql.allRoutes().stream().map(SeedSql.SeedRoute::authPolicyCode)
@@ -76,10 +76,10 @@ class SgwSeedMigrationTest {
     }
 
     @Test
-    @DisplayName("防回归：V3/V4/V6/V7/V8/V9 不得出现内部服务域前缀与 INTERNAL 访问模式")
+    @DisplayName("防回归：V3/V4/V6/V7/V8/V9/V10 不得出现内部服务域前缀与 INTERNAL 访问模式")
     void noInternalServiceDomainSeeded() {
         for (String sql : List.of(SeedSql.load(), SeedSql.loadV4(), SeedSql.loadV6(), SeedSql.loadV7(),
-                SeedSql.loadV8(), SeedSql.loadV9())) {
+                SeedSql.loadV8(), SeedSql.loadV9(), SeedSql.loadV10())) {
             assertThat(sql).as("迁移脚本不得登记内部服务域前缀").doesNotContain("/api/service/");
             assertThat(sql).as("迁移脚本不得声明 INTERNAL 访问模式").doesNotContain("INTERNAL");
             assertThat(sql).as("迁移脚本不得登记内部服务域策略").doesNotContain("sgw-internal-service");
