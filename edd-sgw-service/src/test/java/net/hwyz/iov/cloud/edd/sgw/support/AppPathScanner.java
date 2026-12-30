@@ -43,6 +43,7 @@ public final class AppPathScanner {
     public static final List<String> IOS_SOURCES = List.of(
             IOS_ROOT + "Data/Http/API/AccountProfileAPI.swift",
             IOS_ROOT + "Data/Http/API/AfterSalesAPI.swift",
+            IOS_ROOT + "Data/Http/API/AppVersionAPI.swift",
             IOS_ROOT + "Data/Http/API/AuthAPI.swift",
             IOS_ROOT + "Data/Http/API/CommunityAPI.swift",
             IOS_ROOT + "Data/Http/API/CrmAPI.swift",

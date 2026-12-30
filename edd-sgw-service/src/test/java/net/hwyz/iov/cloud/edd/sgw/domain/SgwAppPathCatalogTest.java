@@ -122,7 +122,9 @@ class SgwAppPathCatalogTest {
                 "/api/mobile/crm/v1/feedback/images/uploads",
                 "/api/mobile/crm/v1/feedback/images",
                 "/api/mobile/service-network/v1/list",
-                "/api/mobile/service-network/v1");
+                "/api/mobile/service-network/v1",
+                "/api/mobile/app/version/v1",
+                "/api/mobile/app/version/v1/check");
         assertThat(SgwAppPathCatalog.APP_IN_USE_PREFIXES)
                 .as("能源服务前缀必须登记且目标为 iov-es")
                 .anySatisfy(prefix -> {
@@ -480,6 +482,32 @@ class SgwAppPathCatalogTest {
                 .as("AfterSalesAPI.swift 的全部路径必须被清单覆盖")
                 .isEmpty();
         assertThat(scanned).contains("/api/mobile/service-network/v1/list");
+    }
+
+    @Test
+    @DisplayName("CR-011：AppVersionAPI.swift 已纳入扫描源，/check 与基础路径均解析并被版本检查前缀覆盖")
+    void appVersionPathsScannedAndCoveredByCatalog() throws IOException {
+        String relative = "mp/ios/iov-mp-ios-app/iov/iov/Data/Http/API/AppVersionAPI.swift";
+        assertThat(AppPathScanner.IOS_SOURCES).contains(relative);
+        Path source = AppPathScanner.locate(relative);
+        Set<String> scanned = AppPathScanner.scanFiles(List.of(source));
+        assertThat(scanned)
+                .as("AppVersionAPI.swift 必须精确解析出基础路径与 /check 路径，不得存在隐藏路径")
+                .containsExactlyInAnyOrder("/api/mobile/app/version/v1", "/api/mobile/app/version/v1/check");
+        assertThat(AppPathScanner.unresolvedPathReferences(Files.readString(source, StandardCharsets.UTF_8)))
+                .as("AppVersionAPI.swift 不得存在未解析的路径常量")
+                .isEmpty();
+        assertThat(AppPathScanner.uncovered(scanned, SgwAppPathCatalog.APP_IN_USE_PREFIXES))
+                .as("AppVersionAPI.swift 的全部路径必须被清单覆盖")
+                .isEmpty();
+        assertThat(scanned).allSatisfy(path -> assertThat(AppPathScanner.covering(
+                path, SgwAppPathCatalog.APP_IN_USE_PREFIXES))
+                .as("路径 %s 必须唯一命中版本检查前缀", path)
+                .singleElement()
+                .satisfies(prefix -> assertThat(prefix.routeCode()).isEqualTo("mobile-app-version-v1")));
+        assertThat(SgwAppPathCatalog.FORCED_PREFIXES)
+                .as("AppVersionAPI.swift 已纳入扫描源，版本检查前缀不得保留 FORCED 豁免")
+                .doesNotContain("/api/mobile/app/version/v1/**");
     }
 
     @Test
